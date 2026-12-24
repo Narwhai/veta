@@ -27,7 +27,8 @@ cargo run --release -p veta
 - **Films** can be looked up on [TMDB](https://www.themoviedb.org) for posters, directors, casts and
   more. It's off until you turn it on, and sends TMDB only titles, directors,
   years and IMDb IDs. The ones Veta
-  isn't sure about wait under *Films to check*.
+  isn't sure about wait under *Films to check*. They go by their English or original titles, as you
+  set.
 - **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
   Ctrl+O opens the file, Escape goes back.
 

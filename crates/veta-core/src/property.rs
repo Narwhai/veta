@@ -140,6 +140,7 @@ pub mod id {
     pub const ISBN: &str = "isbn";
     pub const DIRECTOR: &str = "director";
     pub const ORIGINAL_TITLE: &str = "original_title";
+    pub const ENGLISH_TITLE: &str = "english_title";
     pub const WRITER: &str = "writer";
     pub const CAST: &str = "cast";
     pub const CINEMATOGRAPHER: &str = "cinematographer";
@@ -167,8 +168,9 @@ fn builtins() -> Vec<Property> {
     const SCREEN: &[ItemType] = &[Movie, Episode, Video];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 41] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 42] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
+        (id::ENGLISH_TITLE, "English title", Text, Builtin, &[Movie, Episode]),
         (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Movie, Episode]),
         (id::AUTHOR, "Author", List, Builtin, &[Book]),
         (id::TRANSLATOR, "Translator", List, Builtin, &[Book]),

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use rune::ScrollSpec;
-use veta_core::online::{self, Film, Match, Role, Size};
+use veta_core::online::{self, Film, Match, Role, Size, Titles};
 
 use super::*;
 use crate::app::films::{KEY_PAGE, has_built_in_key};
@@ -369,8 +369,32 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(el().size(92.0, 12.0).center().child(icon(&icons::TMDB_LOGO, 92.0)))
         .child(text(online::NOTICE).font(SMALL).color(p.tx3).wrap().shrink());
     let about = "Veta can look your films up on TMDB for posters, directors, casts and more. That sends TMDB their titles, directors, years and IMDb IDs, and nothing else. What you typed yourself always stays.";
+    let label = |t: Titles| match t {
+        Titles::English => "English",
+        Titles::Latin => "Original, if in Latin letters",
+        Titles::Original => "Original",
+    };
+    let titles = segments(
+        "titles",
+        &Titles::ALL.map(|t| (t.id(), label(t), None)),
+        s.prefs.titles.id(),
+        p,
+        |s: &mut App, id| {
+            if let Some(titles) = Titles::ALL.into_iter().find(|t| t.id() == id) {
+                s.set_titles(titles);
+            }
+        },
+    );
+    let shown = match s.prefs.titles {
+        Titles::English => "Friday Night, Yi Yi",
+        Titles::Latin => "Vendredi soir, Yi Yi",
+        Titles::Original => "Vendredi soir, 一一",
+    };
+    let about_titles = format!("Such as {shown}. Search finds a film by either title.");
     super::settings::section("settings-films", "Film details", about, p)
         .child(row_of("Look up").child(switch))
+        .child(row_of("Titles").child(titles))
+        .child(hint(&about_titles, p))
         .child(row_of("Key").child(field).child(get))
         .child(hint(about_key, p))
         .child(state)

@@ -226,6 +226,8 @@ impl App {
         if let Some(warning) = warnings.first() {
             app.say(warning.clone());
         }
+        let titles = app.prefs.titles;
+        app.keep(|l| l.set_titles(titles));
         app.films.key = TextEdit::new(app.prefs.tmdb_key.clone());
         app.library_changed();
         app

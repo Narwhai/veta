@@ -54,7 +54,16 @@ impl App {
         let open = self.editor.as_ref().filter(|e| e.item == item.id).map(|e| &e.cell);
         // The year is only its date's, unless someone says otherwise.
         let has_date = !item.value(id::PUBLISHED).is_none() || !item.value(id::RELEASED).is_none();
-        let is_said_twice = |p: &Property| p.id.as_str() == id::YEAR && has_date && !item.edited.contains(&p.id);
+        // So is whichever of a film's titles it goes by.
+        let is_title = |p: &Property| matches!(item.value(p.id.as_str()), Value::Text(t) if t == item.title());
+        let is_said_twice = |p: &Property| {
+            let is_same = match p.id.as_str() {
+                id::YEAR => has_date,
+                id::ENGLISH_TITLE | id::ORIGINAL_TITLE => is_title(p),
+                _ => false,
+            };
+            is_same && !item.edited.contains(&p.id)
+        };
         let is_listed = |p: &Property| {
             let has = !item.value(p.id.as_str()).is_none() && p.applies_to(item.item_type);
             let always = ALWAYS.contains(&p.id.as_str());

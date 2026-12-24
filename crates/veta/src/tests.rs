@@ -14,6 +14,8 @@ use crate::app::{App, Cell, Page, on_key, poll};
 use crate::prefs::Prefs;
 use crate::view::view;
 
+const HEIGHT: f32 = 780.0;
+
 /// The window over a library of four things, and the folder they're in.
 struct Window {
     rt: Runtime<App>,
@@ -42,7 +44,7 @@ impl Window {
         library.apply(found).unwrap();
         let mut app = App::new(library, Vec::new(), Prefs::memory());
         app.setup(std::sync::Arc::new(|| {}), true);
-        let mut rt = Runtime::new(app, view, (1180.0, 780.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(app, view, (1180.0, HEIGHT), Env::new(true, 1.0));
         rt.on_key = Some(on_key);
         rt.poll = Some(poll);
         rt.frame(0.0);
@@ -58,7 +60,12 @@ impl Window {
     }
 
     fn click(&mut self, key: &str) {
-        let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        let find = |w: &Window| w.rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        if !(0.0..HEIGHT).contains(&find(self).1) {
+            self.rt.update(|_, tx| tx.scroll_into_view(key));
+            self.settle();
+        }
+        let (x, y) = find(self);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.settle();
@@ -423,6 +430,24 @@ fn a_film_to_check_is_chosen_from_the_ones_it_could_be() {
 }
 
 #[test]
+fn films_go_by_the_title_set_in_settings() {
+    let mut w = window_with_matches();
+    let id = w.item("Alien").id;
+    let found = Film { original_title: "Alien, el octavo pasajero".into(), ..film(1, "Alien", 1979, "Ridley Scott") };
+    w.rt.state.choose_film(id, &found);
+    w.click("settings");
+    w.click("titles-original");
+    assert_eq!(w.app().library.item(id).unwrap().title(), "Alien, el octavo pasajero");
+    w.click("back");
+    w.open_item("Alien, el octavo pasajero");
+    assert!(w.has("property-english_title") && !w.has("property-original_title"));
+    w.click("settings");
+    w.click("titles-english");
+    w.click("back");
+    assert!(!w.has("property-english_title") && w.has("property-original_title"));
+}
+
+#[test]
 fn a_wrong_film_is_put_right_from_its_page() {
     let mut w = window_with_matches();
     w.open_item("Alien");
@@ -446,7 +471,7 @@ fn a_wrong_film_is_put_right_from_its_page() {
 #[test]
 fn an_empty_library_asks_for_a_folder() {
     let app = App::new(Library::in_memory().unwrap(), Vec::new(), Prefs::memory());
-    let mut rt = Runtime::new(app, view, (1180.0, 780.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(app, view, (1180.0, HEIGHT), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(rt.find("welcome-add").is_some());
 }
@@ -459,7 +484,7 @@ fn a_scan_and_pictures_arrive_from_their_threads() {
     library.add_root(&w.dir).unwrap();
     let mut app = App::new(library, Vec::new(), Prefs::memory());
     app.setup(std::sync::Arc::new(|| {}), false);
-    let mut rt = Runtime::new(app, view, (1180.0, 780.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(app, view, (1180.0, HEIGHT), Env::new(true, 1.0));
     rt.poll = Some(poll);
     let mut frames = 0;
     let mut wait = |rt: &mut Runtime<App>, what: &str, done: &dyn Fn(&App) -> bool| {

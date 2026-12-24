@@ -3,6 +3,7 @@
 
 use rune::prefs::Prefs as Store;
 use rune::rune_json::Value as Json;
+use veta_core::online::Titles;
 use veta_core::query::ViewId;
 
 use crate::palette::{Appearance, Theme};
@@ -18,6 +19,8 @@ pub struct Prefs {
     pub view: Option<ViewId>,
     /// Whether films are looked up online. `None` until someone has said.
     pub films: Option<bool>,
+    /// Which title films go by.
+    pub titles: Titles,
     /// Someone's own key for TMDB, empty without one.
     pub tmdb_key: String,
 }
@@ -42,7 +45,8 @@ impl Prefs {
         let view = text("view").and_then(|id| ViewId::parse(&id));
         let films = text("films").map(|on| on == "on");
         let tmdb_key = text("tmdb_key").unwrap_or_default();
-        Prefs { theme, appearance: appearance.unwrap_or_default(), view, films, tmdb_key, store }
+        let titles = text("titles").and_then(|id| Titles::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
+        Prefs { titles, theme, appearance: appearance.unwrap_or_default(), view, films, tmdb_key, store }
     }
 
     /// Saves the current values. Losing one costs a click, so a failure is only worth a line.
@@ -50,6 +54,7 @@ impl Prefs {
         let mut entries = vec![("theme", self.theme.id().to_owned()), ("appearance", self.appearance.id().to_owned())];
         entries.extend(self.view.map(|v| ("view", v.to_string())));
         entries.extend(self.films.map(|on| ("films", if on { "on" } else { "off" }.to_owned())));
+        entries.push(("titles", self.titles.id().to_owned()));
         entries.push(("tmdb_key", self.tmdb_key.clone()));
         for (key, value) in entries {
             if let Err(e) = self.store.set(key, &Json::String(value)) {

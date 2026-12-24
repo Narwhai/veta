@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::extract;
 use crate::item::{File, FileId, Item, ItemId, Metadata, Parts};
+use crate::online::Titles;
 use crate::property::{Catalog, ItemType, Origin, Property, PropertyId, id};
 use crate::query::{View, ViewId};
 use crate::scan::{Fingerprint, Known, Stamp};
@@ -56,6 +57,7 @@ pub struct Library {
     roots: Vec<Root>,
     items: Vec<Item>,
     views: Vec<View>,
+    titles: Titles,
 }
 
 impl Library {
@@ -90,6 +92,7 @@ impl Library {
             roots: Vec::new(),
             items: Vec::new(),
             views: Vec::new(),
+            titles: Titles::default(),
         };
         library.reload()?;
         let (views, warnings) = read_views(&library.db)?;
@@ -147,6 +150,14 @@ impl Library {
         Artwork::open(self.dir.as_deref())
     }
 
+    /// Has films go by these titles. It isn't kept: whoever opens the library says.
+    pub fn set_titles(&mut self, titles: Titles) -> Result<()> {
+        if std::mem::replace(&mut self.titles, titles) == titles {
+            return Ok(());
+        }
+        self.reload()
+    }
+
     /// Reads folders, properties and items again.
     fn reload(&mut self) -> Result<()> {
         self.catalog = read_catalog(&self.db)?;
@@ -197,6 +208,7 @@ impl Library {
                     files: Vec::new(),
                     edits: edits.remove(&id).unwrap_or_default(),
                     matched: matches.remove(&id).unwrap_or_default(),
+                    titles: self.titles,
                 });
             }
             let relative: String = row.get(5)?;

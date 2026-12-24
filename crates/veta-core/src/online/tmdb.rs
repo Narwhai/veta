@@ -462,9 +462,10 @@ pub(crate) mod tests {
         )]);
         let (film, titles) = server.client("shortkey").film(77).unwrap().unwrap();
         assert_eq!(titles, ["Taipei Story", "青梅竹馬", "Qing mei zhu ma", "Histoire de Taipei"]);
-        let meta = film.metadata();
+        let meta = film.metadata(crate::online::Titles::English);
         for (id, values) in [
             ("title", &["Taipei Story"][..]),
+            ("english_title", &["Taipei Story"]),
             ("original_title", &["青梅竹馬"]),
             ("year", &["1985"]),
             ("released", &["1985-01-30"]),

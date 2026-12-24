@@ -70,10 +70,11 @@ it. Titles are compared with every name TMDB has for the film. Besides the title
 - the director, from the file's name, or named anywhere in it or in the folders around it
 - an IMDb or TMDB ID in the file, which settles it
 
-The same title and year are enough if the length and director don't disagree. A year two or three off
-needs a feature's length to the minute. A title that's only close, or half of one ("Someone -
+The same title and year are enough if the length and director don't disagree. A year two or three
+off needs a feature's length to the minute. A title that's only close, or half of one ("Someone -
 Title"), needs the director too. When several films would do, one has to be better in some way and
-worse in none. Anything less is shown to a person under *Films to check*. What a person chose is never changed, unless TMDB drops the film.
+worse in none. Anything less is shown to a person under *Films to check*. What a person chose is
+never changed, unless TMDB drops the film.
 
 It searches in widening steps, stopping once it's sure: by title and year, by title alone, by the
 title without its first or last words, and through everything the director made.
@@ -84,6 +85,10 @@ of them right as far as could be told by reading the list, left 9 to check and d
 Ones that weren't found are looked for again after a month, or as soon as their title, year,
 director or IDs change. Raise `matching::VERSION` when matching gets better, and they're all tried
 again.
+
+A film goes by its English title, its original one, or its original one if that's in Latin letters,
+as the app is set. Both are properties too, whichever is the title, so filters on them don't change
+with the setting.
 
 **Privacy.** Nothing goes online until someone says so, in the offer above their films or in
 settings. TMDB is sent titles, directors, years and IMDb IDs. Folder names are used to compare, and

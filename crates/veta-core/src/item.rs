@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::online::{Film, Match};
+use crate::online::{Film, Match, Titles};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
 use crate::value::{Value, natural, text_key};
@@ -95,6 +95,8 @@ pub(crate) struct Parts {
     pub files: Vec<(File, Metadata, Metadata)>,
     pub edits: Vec<(PropertyId, Vec<String>)>,
     pub matched: Match,
+    /// Which title a film goes by.
+    pub titles: Titles,
 }
 
 impl Item {
@@ -105,7 +107,7 @@ impl Item {
         parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
         let files: Vec<File> = parts.files.iter().map(|(f, _, _)| f.clone()).collect();
         let computed = computed(&files, &parts);
-        let online = parts.matched.film().map(|f| f.metadata());
+        let online = parts.matched.film().map(|f| f.metadata(parts.titles));
         let online = online.iter().map(|meta| (Source::Online, meta));
         let said = parts.files.iter().map(|(_, meta, _)| (Source::File, meta));
         let named = parts.files.iter().map(|(_, _, name)| (Source::Name, name));
@@ -180,12 +182,15 @@ impl Item {
         self.files.iter().any(|f| f.missing_since.is_none())
     }
 
-    /// Whether every word (lowercased) appears in the title or in what one of `ids` shows.
+    /// Whether every word (lowercased) appears in the title or in what one of `ids` shows. A film
+    /// is found by its English and its original title, whichever it goes by.
     pub fn matches(&self, catalog: &Catalog, ids: &[PropertyId], words: &[String]) -> bool {
         if words.is_empty() {
             return true;
         }
+        let film = self.film().into_iter().flat_map(|f| [f.title.to_lowercase(), f.original_title.to_lowercase()]);
         let fields: Vec<String> = std::iter::once(self.title().to_lowercase())
+            .chain(film)
             .chain(
                 ids.iter().filter_map(|id| Some(catalog.get(id)?.kind.display(self.value(id.as_str())).to_lowercase())),
             )
@@ -251,6 +256,7 @@ pub(crate) mod tests {
             files: vec![(file, meta, Metadata::new())],
             edits: vec![],
             matched: Match::Unknown,
+            titles: Titles::English,
         };
         Item::resolve(&Catalog::default(), parts)
     }
@@ -282,6 +288,7 @@ pub(crate) mod tests {
             ],
             edits: vec![("title".into(), vec!["Mine".into()]), ("genre".into(), vec![])],
             matched: Match::Unknown,
+            titles: Titles::English,
         };
         let item = Item::resolve(&Catalog::default(), parts);
         assert_eq!((item.title(), item.source("title")), ("Mine", Some(Source::Edit)));

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rune::{TextEdit, Tx};
 use veta_core::item::{Item, ItemId};
-use veta_core::online::{self, Answer, Film, Lookup, Match, Tmdb, Trouble};
+use veta_core::online::{self, Answer, Film, Lookup, Match, Titles, Tmdb, Trouble};
 use veta_core::property::ItemType;
 
 use super::{App, Page, selected_text};
@@ -140,6 +140,13 @@ impl App {
             tx.scroll_into_view("settings-films");
             tx.focus("tmdb-key", true);
         }
+    }
+
+    pub fn set_titles(&mut self, titles: Titles) {
+        self.prefs.titles = titles;
+        self.prefs.save();
+        self.keep(|l| l.set_titles(titles));
+        self.library_changed();
     }
 
     pub fn save_key(&mut self) {

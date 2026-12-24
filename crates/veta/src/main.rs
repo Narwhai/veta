@@ -20,6 +20,7 @@ use app::{App, Cell, Panel};
 use prefs::Prefs;
 use rune::AppSpec;
 use veta_core::Library;
+use veta_core::online::Titles;
 use veta_core::query::{Condition, GroupBy, Layout, Node, Operator};
 
 fn main() {
@@ -76,6 +77,10 @@ fn main() {
                 let matched =
                     Node::Condition(Condition { property: "match".into(), op: Operator::Is, value: "Matched".into() });
                 s.edit_view(|v| v.filter.children.push(matched));
+            }),
+            ("originals", |s| {
+                scene_view(s, 2);
+                s.set_titles(Titles::Original);
             }),
             ("matches", |s| {
                 app::films::connect_for_show(s);

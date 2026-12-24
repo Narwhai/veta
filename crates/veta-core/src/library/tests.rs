@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::item::Source;
-use crate::online::{Answer, Credit, Film, Lookup, Match, Role};
+use crate::online::{Answer, Credit, Film, Lookup, Match, Role, Titles};
 use crate::property::id;
 use crate::query::{Condition, Node, Operator, evaluate};
 use crate::value::Value;
@@ -457,6 +457,24 @@ fn a_match_fills_in_under_what_was_typed_and_over_what_the_file_says() {
     assert_eq!(library.due().unwrap().iter().map(|l| l.title.as_str()).collect::<Vec<_>>(), ["Mahjong"]);
     let json = library.export().unwrap();
     assert!(json["items"].as_array().unwrap().iter().any(|i| i["film"] == "https://www.themoviedb.org/movie/77"));
+}
+
+#[test]
+fn a_film_goes_by_either_title_and_is_found_by_both() {
+    let place = Place::new();
+    let mut library = films(&place);
+    let mine = lookup(&library, "Taipei Story");
+    let found = Film { original_title: "Qing mei zhu ma".into(), ..film(77, "Taipei Story", "Edward Yang") };
+    library.answer(&[(mine.clone(), Answer::Sure(Box::new(found)))]).unwrap();
+    let title = |l: &Library| l.item(mine.item).unwrap().title().to_owned();
+    let is_found = |l: &Library, word: &str| l.item(mine.item).unwrap().matches(l.catalog(), &[], &[word.into()]);
+    assert_eq!(title(&library), "Taipei Story");
+    assert!(is_found(&library, "taipei") && is_found(&library, "qing"));
+    library.set_titles(Titles::Original).unwrap();
+    assert_eq!((title(&library), titles(&library)), ("Qing mei zhu ma".into(), vec!["Mahjong", "Qing mei zhu ma"]));
+    assert!(is_found(&library, "taipei") && is_found(&library, "qing"));
+    library.set(mine.item, &id::TITLE.into(), &["Mine".into()]).unwrap();
+    assert_eq!(title(&library), "Mine");
 }
 
 #[test]

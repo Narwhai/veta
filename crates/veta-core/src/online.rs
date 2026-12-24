@@ -28,6 +28,28 @@ pub(crate) const RETRY: i64 = 30 * DAY;
 /// Asked for in the page's credits. TMDB's terms want these words, with its logo.
 pub const NOTICE: &str = "This product uses the TMDB API but is not endorsed or certified by TMDB.";
 
+/// Which of a film's titles it goes by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Titles {
+    #[default]
+    English,
+    /// The original one, unless it's in another script than Latin.
+    Latin,
+    Original,
+}
+
+impl Titles {
+    pub const ALL: [Titles; 3] = [Titles::English, Titles::Latin, Titles::Original];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Titles::English => "english",
+            Titles::Latin => "latin",
+            Titles::Original => "original",
+        }
+    }
+}
+
 /// A film, as TMDB describes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Film {
@@ -97,8 +119,19 @@ impl Film {
         format!("https://www.themoviedb.org/movie/{}", self.id)
     }
 
+    /// The title it goes by.
+    pub fn titled(&self, titles: Titles) -> &str {
+        // Up to the last accented letter, and the ones Vietnamese adds.
+        let is_latin = |c: char| !c.is_alphabetic() || matches!(c as u32, ..0x250 | 0x1E00..0x1F00);
+        match titles {
+            Titles::English => &self.title,
+            Titles::Latin if !self.original_title.chars().all(is_latin) => &self.title,
+            Titles::Latin | Titles::Original => &self.original_title,
+        }
+    }
+
     /// As an item's values.
-    pub(crate) fn metadata(&self) -> Metadata {
+    pub(crate) fn metadata(&self, titles: Titles) -> Metadata {
         let mut out = Metadata::new();
         let mut set = |id: &str, values: Vec<String>| {
             let values: Vec<String> = values.into_iter().filter(|v| !v.trim().is_empty()).collect();
@@ -107,8 +140,9 @@ impl Film {
             }
         };
         let people = |role| self.people(role).map(str::to_owned).collect::<Vec<_>>();
-        set(id::TITLE, vec![self.title.clone()]);
+        set(id::TITLE, vec![self.titled(titles).to_owned()]);
         if self.original_title != self.title {
+            set(id::ENGLISH_TITLE, vec![self.title.clone()]);
             set(id::ORIGINAL_TITLE, vec![self.original_title.clone()]);
         }
         set(id::DIRECTOR, people(Role::Director));
@@ -259,6 +293,25 @@ pub enum Answer {
 mod tests {
     use super::tmdb::tests::{Server, film_json};
     use super::*;
+
+    #[test]
+    fn a_film_goes_by_the_title_someone_wants() {
+        let film = |title: &str, original: &str| Film {
+            title: title.into(),
+            original_title: original.into(),
+            ..Film::default()
+        };
+        for (title, original, latin) in [
+            ("Indian Summer", "La prima notte di quiete", "La prima notte di quiete"),
+            ("The Scent of Green Papaya", "Mùi đu đủ xanh", "Mùi đu đủ xanh"),
+            ("Yi Yi", "一一", "Yi Yi"),
+            ("The Touch", "Прикосновение", "The Touch"),
+            ("8½", "8½", "8½"),
+        ] {
+            let film = film(title, original);
+            assert_eq!(Titles::ALL.map(|t| film.titled(t)), [title, latin, original]);
+        }
+    }
 
     #[test]
     fn one_that_fails_is_left_out_and_a_bad_key_stops_the_rest() {
