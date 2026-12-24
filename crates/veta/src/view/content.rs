@@ -58,11 +58,15 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
                         let cards = s.cards(start, section);
                         let version = (s.version, card_w.to_bits(), selected_in(s, cards), pictures(s, cards), look);
                         memo(key.clone(), version, || {
-                            let cards = s
-                                .cards(start, section)
-                                .iter()
-                                .map(|&i| &s.library.items()[i])
-                                .map(|i| card(s, format!("card-{}", i.id), i, card_w, ratio, true, &p));
+                            let cards = s.cards(start, section).iter().map(|&i| &s.library.items()[i]).map(|i| {
+                                card(
+                                    s,
+                                    format!("card-{}", i.id),
+                                    i,
+                                    Look { width: card_w, ratio, is_listed: true, under: None },
+                                    &p,
+                                )
+                            });
                             row().key(key).w_full().gap(CARD_GAP).pb(CARD_GAP).items_start().children(cards)
                         })
                     }
@@ -106,7 +110,7 @@ fn selected_in(s: &App, items: &[usize]) -> Option<usize> {
 
 /// The pictures cards show, so they're built again when one arrives.
 fn pictures(s: &App, items: &[usize]) -> Vec<Option<ImageId>> {
-    let shown = |i: &usize| s.art.as_ref()?.shown(&subjects(&s.library.items()[*i]));
+    let shown = |i: &usize| s.art.as_ref()?.shown(&subjects(s, &s.library.items()[*i]));
     items.iter().map(shown).collect()
 }
 
@@ -142,10 +146,21 @@ fn header(key: String, section: &Section, open: bool, p: &Palette) -> El {
         .child(text(section.items.len().to_string()).font(NUM).color(p.tx3))
 }
 
-/// An item as a card. One that's in the view's list shows the selection and what the search found.
-pub fn card(s: &App, key: String, item: &Item, width: f32, ratio: f32, is_listed: bool, p: &Palette) -> El {
+/// How a card looks.
+pub struct Look {
+    pub width: f32,
+    pub ratio: f32,
+    /// One that's in the view's list shows the selection and what the search found.
+    pub is_listed: bool,
+    /// Said under the title instead of the byline.
+    pub under: Option<String>,
+}
+
+/// An item as a card.
+pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
+    let Look { width, ratio, is_listed, under } = look;
     let id = item.id;
-    let under = byline(item);
+    let under = under.unwrap_or_else(|| byline(item));
     let words = if is_listed { search_words(s) } else { Vec::new() };
     let open = el()
         .key("open")
@@ -164,11 +179,12 @@ pub fn card(s: &App, key: String, item: &Item, width: f32, ratio: f32, is_listed
         .on_press(move |s: &mut App| s.open(id))
         .child(icon(&icons::OPEN, 15.0).color(p.on_accent));
     let is_selected = is_listed && s.selected == Some(id);
-    let mut art = artwork(picture(s, item), item, ratio, p).w_full();
+    let mut art = artwork(s, picture(s, item), item, ratio, p).w_full();
     if is_selected {
         art = art.border(2.0, p.accent);
     }
-    let art = match item.is_available() {
+    let is_there = s.library.is_available(item);
+    let art = match is_there {
         true => art
             .child(
                 el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -179,7 +195,7 @@ pub fn card(s: &App, key: String, item: &Item, width: f32, ratio: f32, is_listed
             .child(open),
         false => art,
     };
-    let missing = (!item.is_available()).then(|| text("Not found").font(SMALL).color(p.red));
+    let missing = (!is_there).then(|| text("Not found").font(SMALL).color(p.red));
     col()
         .key(key)
         .w(width)

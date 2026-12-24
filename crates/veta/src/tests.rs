@@ -529,7 +529,7 @@ fn what_is_opened_and_started_shows_on_home() {
     let (alien, stalker) = (w.item("Alien").id, w.item("Stalker").id);
     w.rt.update(|s, _| s.open(alien));
     w.rt.update(|s, _| s.open(stalker));
-    w.rt.update(|s, _| s.set_status(stalker, Some("In progress")));
+    w.rt.update(|s, _| s.set_status(&[stalker], Some("In progress")));
     w.click("home-tab");
     let titles = |w: &Window, items: &[usize]| -> Vec<String> {
         items.iter().map(|&n| w.app().library.items()[n].title().to_owned()).collect()
@@ -544,7 +544,7 @@ fn what_is_opened_and_started_shows_on_home() {
 
     w.rt.update(|s, _| s.forget_openings(alien));
     assert!(w.app().home.opened.is_empty());
-    w.rt.update(|s, _| s.set_status(stalker, None));
+    w.rt.update(|s, _| s.set_status(&[stalker], None));
     w.settle();
     assert!(!w.has("strip-continued"));
 }
@@ -553,7 +553,7 @@ fn what_is_opened_and_started_shows_on_home() {
 fn homes_lists_lead_to_everything_they_count() {
     let mut w = Window::open();
     w.click("home-tab");
-    assert!(w.has("total-Movies") && w.has("total-Books") && !w.has("total-Episodes"));
+    assert!(w.has("total-Movies") && w.has("total-Books") && !w.has("total-Shows"));
     w.click("top-directors-0");
     assert_eq!(w.app().page, Page::Shelf(Shelf::Value("director".into(), "Ridley Scott".into())));
     let alien = w.item("Alien").id;
@@ -567,6 +567,62 @@ fn homes_lists_lead_to_everything_they_count() {
     w.click("keep-shelf");
     assert_eq!((w.app().tab(), w.app().view().name.as_str()), (Some(Tab::Library), "1970s"));
     assert_eq!(w.titles(), ["Alien"]);
+}
+
+/// The files can't be read as comics, but their names say what they are.
+fn window_with_series() -> Window {
+    let mut files: Vec<String> = (1..=3).map(|n| format!("Monster v0{n} (2006).cbz")).collect();
+    files.extend(["S01E01", "S01E02", "S02E01"].map(|n| format!("Blossoms.Shanghai.{n}.1080p.mkv")));
+    Window::over(&files.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_series_is_one_card_with_its_parts_on_its_page() {
+    let mut w = window_with_series();
+    assert_eq!(w.titles(), ["Blossoms Shanghai", "Monster"]);
+    let names: Vec<&str> = w.app().views.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["Everything", "Books", "Movies", "Shows", "Comics"]);
+    w.open_item("Monster");
+    let parts = w.item("Monster").children.clone();
+    assert!(parts.iter().all(|id| w.has(&format!("part-{id}"))) && !w.has("item-files"));
+    assert_eq!(w.app().next_part, Some(parts[0]));
+
+    // Marking one moves on to the next, and says how far along the series is.
+    w.click(&format!("mark-{}", parts[0]));
+    assert_eq!(w.app().next_part, Some(parts[1]));
+    assert_eq!(w.item("Monster").value("status"), &Value::Text("In progress".into()));
+    w.click("item-open");
+    let opened = |w: &Window, id| w.app().library.item(id).unwrap().opened.is_some();
+    assert!(opened(&w, parts[1]) && !opened(&w, parts[0]), "it opens what's next");
+    w.click("group-0-mark");
+    assert_eq!(w.item("Monster").value("status"), &Value::Text("Finished".into()));
+    w.click("group-0-mark");
+    assert!(w.item("Monster").value("status").is_none());
+
+    // A volume's page leads back to its series.
+    w.click(&format!("part-{}", parts[2]));
+    assert_eq!(w.app().open_item().map(|i| i.title()), Some("Monster vol. 3"));
+    w.click("item-series");
+    assert_eq!(w.app().open_item().map(|i| i.title()), Some("Monster"));
+}
+
+#[test]
+fn seasons_fold_but_the_one_to_go_on_with() {
+    let mut w = window_with_series();
+    w.open_item("Blossoms Shanghai");
+    let parts = w.item("Blossoms Shanghai").children.clone();
+    let shown = |w: &Window| parts.iter().map(|id| w.has(&format!("part-{id}"))).collect::<Vec<_>>();
+    assert_eq!(shown(&w), [true, true, false]);
+    w.click("group-2");
+    assert_eq!(shown(&w), [true, true, true]);
+    w.click("group-1");
+    assert_eq!(shown(&w), [false, false, true]);
+    // Finishing a series from its menu finishes everything in it.
+    let show = w.item("Blossoms Shanghai").id;
+    w.rt.update(|s, _| s.set_status(&[show], Some("Finished")));
+    assert_eq!(w.item("Blossoms Shanghai").value("parts_finished"), &Value::Number(3.0));
+    w.rt.update(|s, _| s.set_status(&[show], None));
+    assert!(w.item("Blossoms Shanghai").value("parts_finished").is_none());
 }
 
 #[test]

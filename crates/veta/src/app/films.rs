@@ -101,11 +101,22 @@ impl App {
         self.prefs.films.is_none() && self.movies().next().is_some()
     }
 
+    /// Movies and shows.
     fn movies(&self) -> impl Iterator<Item = &Item> {
-        self.library.items().iter().filter(|i| i.item_type == ItemType::Movie)
+        self.library.items().iter().filter(|i| i.item_type.is_on_tmdb())
     }
 
-    /// The films that could be one of several.
+    /// What the things to check are called.
+    pub fn to_check_word(&self) -> &'static str {
+        let has = |t: ItemType| self.to_check().any(|i| i.item_type == t);
+        match (has(ItemType::Movie), has(ItemType::Show)) {
+            (true, true) => "films and shows",
+            (false, true) => "shows",
+            _ => "films",
+        }
+    }
+
+    /// The ones that could be one of several.
     pub fn to_check(&self) -> impl Iterator<Item = &Item> {
         self.movies().filter(|i| matches!(i.matched, Match::Unsure(_)))
     }
@@ -243,6 +254,8 @@ impl App {
         self.films.finder = None;
         self.keep(|l| l.choose(item, film));
         self.library_changed();
+        // A show's seasons come once it's known which it is.
+        self.look_up();
     }
 
     pub fn refuse_films(&mut self, item: ItemId) {
@@ -280,9 +293,10 @@ impl App {
             return;
         }
         let typed = finder.input.text.clone();
+        let kind = self.library.item(finder.item).map_or(ItemType::Movie, |i| i.item_type);
         let (tx, waiting) = channel();
         let work = move || {
-            let _ = tx.send(tmdb.find(&typed));
+            let _ = tx.send(tmdb.find(&typed, kind));
             waker();
         };
         match std::thread::Builder::new().name("film-search".into()).spawn(work) {

@@ -32,6 +32,7 @@ line_icon!(
     "M16 14.3 H20"
 );
 line_icon!(EPISODE, "v-episode", "M3 8 H21 V20 H3 Z", "M8 3.5 L12 8 L16 3.5");
+line_icon!(COMIC, "v-comic", "M4 4 H20 V20 H4 Z", "M4 11 H20", "M13 4 V11", "M10 11 V20");
 line_icon!(VIDEO, "v-video", "M3 6.5 H15.5 V17.5 H3 Z", "M15.5 11 L21 7.5 V16.5 L15.5 13");
 line_icon!(
     EVERYTHING,

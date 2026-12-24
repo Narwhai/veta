@@ -21,6 +21,7 @@ use prefs::Prefs;
 use rune::AppSpec;
 use veta_core::Library;
 use veta_core::online::Titles;
+use veta_core::property::ItemType;
 use veta_core::query::{Condition, GroupBy, Layout, Node, Operator};
 
 fn main() {
@@ -86,6 +87,8 @@ fn main() {
                     Node::Condition(Condition { property: "match".into(), op: Operator::Is, value: "Matched".into() });
                 s.edit_view(|v| v.filter.children.push(matched));
             }),
+            ("show", |s| scene_series(s, ItemType::Show)),
+            ("comic", |s| scene_series(s, ItemType::Comic)),
             ("originals", |s| {
                 scene_view(s, 2);
                 s.set_titles(Titles::Original);
@@ -109,6 +112,15 @@ fn main() {
 fn scene_view(s: &mut App, n: usize) {
     s.active = n.min(s.views.len() - 1);
     s.refresh();
+}
+
+/// Opens the first show or comic with parts.
+fn scene_series(s: &mut App, item_type: ItemType) {
+    app::films::connect_for_show(s);
+    let mut series = s.library.items().iter().filter(|i| i.item_type == item_type && i.is_series());
+    if let Some(id) = series.next().map(|i| i.id) {
+        s.show_item(id);
+    }
 }
 
 fn init() -> App {

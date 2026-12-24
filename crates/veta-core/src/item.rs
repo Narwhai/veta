@@ -65,6 +65,8 @@ pub enum Source {
     File,
     /// Guessed from the file's name.
     Name,
+    /// From the episodes or volumes in it.
+    Parts,
     /// Worked out by Veta.
     Computed,
 }
@@ -78,7 +80,15 @@ pub struct Item {
     /// When it was last opened from here, in seconds since the Unix epoch.
     pub opened: Option<i64>,
     pub files: Vec<File>,
-    /// Which film it is, for a movie.
+    /// The series it's in.
+    pub parent: Option<ItemId>,
+    /// The episodes or volumes in it, in order. A series has these instead of files.
+    pub children: Vec<ItemId>,
+    /// What its file calls the series it's in, whatever that goes by now.
+    pub(crate) series_name: Option<String>,
+    /// A picture of an episode, by its path on TMDB.
+    pub still: Option<String>,
+    /// Which film or show it is.
     pub matched: Match,
     /// Properties edited on this item, in the order they were first set. An edit with no value
     /// hides what the file says.
@@ -100,6 +110,39 @@ pub(crate) struct Parts {
     pub matched: Match,
     /// Which title a film goes by.
     pub titles: Titles,
+    pub parent: Option<ItemId>,
+    /// What TMDB says about it, when it's an episode of a show there.
+    pub episode: Option<Metadata>,
+    /// What its parts say, when it's a series, and what's counted from them.
+    pub said: Metadata,
+    pub counted: Metadata,
+}
+
+impl Parts {
+    pub fn new(id: ItemId, item_type: ItemType, added: i64) -> Parts {
+        Parts {
+            id,
+            item_type,
+            added,
+            opened: None,
+            files: Vec::new(),
+            edits: Vec::new(),
+            matched: Match::Unknown,
+            titles: Titles::English,
+            parent: None,
+            episode: None,
+            said: Metadata::new(),
+            counted: Metadata::new(),
+        }
+    }
+
+    /// A value before anything online has its say: typed, else from a file or its name.
+    pub fn first(&self, id: &str) -> Option<&str> {
+        let edited = self.edits.iter().find(|(p, _)| p.as_str() == id).map(|(_, v)| v);
+        let said = || self.files.iter().find_map(|(_, said, _)| said.get(id));
+        let named = || self.files.iter().find_map(|(_, _, name)| name.get(id));
+        edited.or_else(said).or_else(named)?.first().map(String::as_str)
+    }
 }
 
 impl Item {
@@ -110,12 +153,17 @@ impl Item {
         parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
         let files: Vec<File> = parts.files.iter().map(|(f, _, _)| f.clone()).collect();
         let computed = computed(&files, &parts);
-        let online = parts.matched.film().map(|f| f.metadata(parts.titles));
+        let online = parts.episode.take().or_else(|| Some(parts.matched.film()?.metadata(parts.titles)));
         let online = online.iter().map(|meta| (Source::Online, meta));
+        let series_name = parts.item_type.series().and_then(|_| parts.first(id::SERIES)).map(str::to_owned);
         let said = parts.files.iter().map(|(_, meta, _)| (Source::File, meta));
         let named = parts.files.iter().map(|(_, _, name)| (Source::Name, name));
         let mut values: HashMap<PropertyId, (Source, Value)> = HashMap::new();
-        for (source, meta) in online.chain(said).chain(named).chain([(Source::Computed, &computed)]) {
+        for (source, meta) in online.chain(said).chain(named).chain([
+            (Source::Parts, &parts.said),
+            (Source::Computed, &parts.counted),
+            (Source::Computed, &computed),
+        ]) {
             for (id, stored) in meta {
                 let Some(property) = catalog.get(id).filter(|_| !values.contains_key(id)) else { continue };
                 let value = property.kind.read(stored);
@@ -144,6 +192,10 @@ impl Item {
             opened: parts.opened,
             files,
             matched: parts.matched,
+            parent: parts.parent,
+            children: Vec::new(),
+            series_name,
+            still: None,
             edited,
             values,
             unedited,
@@ -166,6 +218,45 @@ impl Item {
     /// What an edited property goes back to without the edit, if anything.
     pub fn unedited(&self, id: &str) -> Option<(Source, &Value)> {
         self.unedited.get(id).map(|(s, v)| (*s, v))
+    }
+
+    /// Has an episode or a volume go by its series' title.
+    pub(crate) fn name_series(&mut self, title: &str) {
+        if !self.edited.iter().any(|p| p.as_str() == id::SERIES) {
+            self.values.insert(id::SERIES.into(), (Source::Parts, Value::Text(title.to_owned())));
+        }
+    }
+
+    /// Which part of its series it is: "S01E02", "Vol. 3", "Ch. 12".
+    pub fn label(&self) -> Option<String> {
+        let number = |id: &str| match self.value(id) {
+            Value::Number(n) => Some(*n),
+            _ => None,
+        };
+        match self.item_type {
+            ItemType::Episode => {
+                let episode = format!("E{:02}", number(id::EPISODE)?);
+                Some(number(id::SEASON).map(|s| format!("S{s:02}")).unwrap_or_default() + &episode)
+            }
+            ItemType::Volume => {
+                let volume = number(id::SERIES_NUMBER).map(|n| format!("Vol. {n}"));
+                volume.or_else(|| number(id::CHAPTER).map(|n| format!("Ch. {n}")))
+            }
+            _ => None,
+        }
+    }
+
+    /// The title of an episode or a volume, unless it's only its series' and a number.
+    pub fn own_title(&self) -> Option<&str> {
+        let title = self.title();
+        let is_made_up = self.source(id::TITLE) == Some(Source::Name)
+            && self.series_name.as_deref().is_some_and(|name| title.starts_with(name));
+        (!is_made_up).then_some(title)
+    }
+
+    /// Whether it's made of episodes or volumes.
+    pub fn is_series(&self) -> bool {
+        !self.children.is_empty()
     }
 
     /// Its title, else its first file's name.
@@ -232,7 +323,7 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());
     set(id::SIZE, vec![files.iter().map(|f| f.size).sum::<u64>().to_string()]);
     set(id::FILES, vec![files.len().to_string()]);
-    if parts.item_type == ItemType::Movie {
+    if parts.item_type.is_on_tmdb() {
         set(id::MATCH, vec![parts.matched.label().into()]);
     }
     out
@@ -254,16 +345,8 @@ pub(crate) mod tests {
             seconds: None,
             missing_since: None,
         };
-        let parts = Parts {
-            id: ItemId::new(),
-            item_type,
-            added: 0,
-            opened: None,
-            files: vec![(file, meta, Metadata::new())],
-            edits: vec![],
-            matched: Match::Unknown,
-            titles: Titles::English,
-        };
+        let files = vec![(file, meta, Metadata::new())];
+        let parts = Parts { files, ..Parts::new(ItemId::new(), item_type, 0) };
         Item::resolve(&Catalog::default(), parts)
     }
 
@@ -281,10 +364,6 @@ pub(crate) mod tests {
             missing_since,
         };
         let parts = Parts {
-            id: ItemId::new(),
-            item_type: ItemType::Movie,
-            added: 0,
-            opened: None,
             files: vec![
                 (file(1, Some(9)), meta(&[("title", "Gone"), ("resolution", "2160p")]), Metadata::new()),
                 (
@@ -294,8 +373,7 @@ pub(crate) mod tests {
                 ),
             ],
             edits: vec![("title".into(), vec!["Mine".into()]), ("genre".into(), vec![])],
-            matched: Match::Unknown,
-            titles: Titles::English,
+            ..Parts::new(ItemId::new(), ItemType::Movie, 0)
         };
         let item = Item::resolve(&Catalog::default(), parts);
         assert_eq!((item.title(), item.source("title")), ("Mine", Some(Source::Edit)));

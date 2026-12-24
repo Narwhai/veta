@@ -8,7 +8,8 @@ until Veta has a reader for that type that people would choose anyway.
 
 ## Items and files
 
-An **item** is a book or a movie. A **file** is one copy of it. Peri names an album by its tags,
+An **item** is a book, a movie, a show, an episode, a comic or a volume of one. A **file** is one copy
+of it. Peri names an album by its tags,
 which works because music is tagged well. Here most PDFs have no title, and one book often exists as
 several files that differ, so an item has a permanent id of its own (a UUID, so libraries can be
 merged one day) and files belong to it.
@@ -21,6 +22,25 @@ author (books) or year (movies). Similar titles are never guessed at. `merge` an
 Nothing is deleted by a scan. A file that's gone is marked missing, one on an unplugged drive isn't
 even that, and removing a folder only hides its items.
 
+## Series
+
+A show or a comic is an item too. It has episodes or volumes (`parent` in the database) where others
+have files, so it can have a status, a rating, a match and people's own properties like any other.
+`Library::gather` puts new parts in their series by the name their files give it, and makes the
+series when there's none. Renaming a series keeps that working, because its parts remember what their
+files call it. Giving a part another *Series* moves it.
+
+A view lists series as one, and what's in them only when it asks for episodes or volumes by type. So
+does Home. Book series aren't items: a novel stands on its own, and a series is only a property.
+
+What a series says comes from its parts where nothing better does: its title, year, authors, length
+and size, and its status. It's in progress once a part is, and finished when all of them are. What's
+next is the first unfinished part after the last finished one.
+
+Comics are CBZ files, with the first page as the cover. Volumes, issues and chapters are all called
+volumes here; chapters are numbered apart, and come after volumes. A comic without a number is one
+whole item with its file. CBR isn't read yet; libarchive could.
+
 ## Where a value comes from
 
 Each source is kept apart, and the first that has a value wins:
@@ -29,6 +49,7 @@ Each source is kept apart, and the first that has a value wins:
 2. the film it was matched with
 3. what the file says
 4. what its name says
+5. the parts of a series, or the series of a part
 
 So a rescan or a new match never overwrites an edit, and undoing an edit
 brings back what was there.
@@ -76,6 +97,10 @@ off needs a feature's length to the minute. A title that's only close, or half o
 Title"), needs the director too. When several films would do, one has to be better in some way and
 worse in none. Anything less is shown to a person under *Films to check*. What a person chose is
 never changed, unless TMDB drops the film.
+
+**Shows** share names more often than films do. So besides the title and the year, the episodes someone
+has must exist in the show, and be about as long. Only the seasons someone has are fetched. Anime is
+often numbered through all its seasons, and `Film::episode` finds the 27th either way TMDB may have it.
 
 It searches in widening steps, stopping once it's sure: by title and year, by title alone, by the
 title without its first or last words, and through everything the director made.
@@ -130,11 +155,14 @@ In the order planned:
 
 1. Editing several items at once, renaming a value everywhere (the core does it already), changing
    a property's kind, and merging two items by hand.
-2. Calibre import. Matching books with Open Library (3 requests a second when the app says who it
-   is), and episodes with TMDB.
-3. The Graph tab, and people as records, so one person can be an author, a director and a composer.
+2. Details for manga: MangaUpdates and MangaDex need no key and allow this with credit. MyAnimeList
+   gives each person a client ID they may not share, and wants to review apps, so only as an extra
+   for people who bring their own. AniList rules out apps that track what someone has read.
+3. PDFs, audiobooks, albums (opened in Peri) and games.
+4. Calibre import. Matching books with Open Library (3 requests a second when the app says who it is).
+5. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
-4. The EPUB reader, below. Then comics, PDF and video.
+6. The EPUB reader, below. Then comics, PDF and video.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading
 positions will belong to the file, since copies differ, and be stored with the text around them so

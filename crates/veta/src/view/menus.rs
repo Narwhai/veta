@@ -1,11 +1,12 @@
 //! Right-click menus: an item's, a view's and a column's.
 
 use rune_kit::{MenuItem, context_menu};
+use veta_core::has_status;
 use veta_core::query::{Direction, Sort};
 
 use super::*;
 use crate::app::Menu;
-use crate::app::home::{FINISHED, IN_PROGRESS, has_status};
+use crate::app::home::{FINISHED, IN_PROGRESS};
 
 pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
     let Some((menu, at)) = s.menu.clone() else { return };
@@ -20,11 +21,11 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
     let built = match menu {
         Menu::Item(id) => {
             let Some(found) = s.library.item(id) else { return };
-            let gone = !found.is_available();
+            let gone = !s.library.is_available(found);
             let status = |status: &'static str, word: &str| {
                 let is_on = has_status(found, status);
                 let label = if is_on { format!("Not {word}") } else { format!("Mark as {word}") };
-                item(&label, move |s, _| s.set_status(id, (!is_on).then_some(status)))
+                item(&label, move |s, _| s.set_status(&[id], (!is_on).then_some(status)))
             };
             built
                 .group_label(found.title().to_owned())

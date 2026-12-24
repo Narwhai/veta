@@ -7,7 +7,8 @@ for music.
 
 Your files are only read, never moved, renamed or changed.
 
-**Status:** early. The app shows ebooks (EPUB) and videos, and opens them in your usual apps. See
+**Status:** early. The app shows ebooks (EPUB), comics and manga (CBZ), films, shows and other videos,
+and opens them in your usual apps. See
 [docs/design.md](docs/design.md) for the design, the decisions behind it and what's next.
 
 ## Run
@@ -25,6 +26,9 @@ cargo run --release -p veta
   something.
 - **Views** are in the Library tab's sidebar. Each keeps its own types, filters, sorts, grouping and layout.
   Right-click one to rename, duplicate or delete it, and drag to reorder.
+- **Shows and comics** are one card each, with their episodes or volumes on their page. Mark what
+  you've finished, and *Watch* or *Read* opens the next one. They're put together by their files'
+  names, such as `Show S01E02` or `Manga v03`. Change an episode's or volume's *Series* to move it.
 - **An item's page** has its properties. Press a value to change it. An edited one can go back to
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
   makes a new one.

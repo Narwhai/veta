@@ -8,6 +8,7 @@ use serde_json::Value as Json;
 
 use super::{Credit, Film, Role};
 use crate::extract::language;
+use crate::property::ItemType;
 
 const API: &str = "https://api.themoviedb.org/3";
 const PICTURES: &str = "https://image.tmdb.org/t/p";
@@ -47,6 +48,8 @@ pub enum Size {
     Poster,
     /// 780 pixels wide, for a scene.
     Scene,
+    /// 300 pixels wide, for an episode in a list.
+    Still,
     /// 154 pixels wide, for a list to choose from.
     Small,
 }
@@ -56,6 +59,7 @@ impl Size {
         match self {
             Size::Poster => "w500",
             Size::Scene => "w780",
+            Size::Still => "w300",
             Size::Small => "w154",
         }
     }
@@ -98,7 +102,7 @@ impl Tmdb {
     /// gone by, for matching.
     pub(super) fn film(&self, id: u64) -> Result<Option<(Film, Vec<String>)>, Trouble> {
         let more = [("append_to_response", "credits,alternative_titles,translations,release_dates")];
-        Ok(self.get(&format!("/movie/{id}"), &more)?.as_ref().and_then(film))
+        Ok(self.get(&format!("/movie/{id}"), &more)?.as_ref().and_then(details))
     }
 
     /// Films by title, the likeliest first.
@@ -124,12 +128,14 @@ impl Tmdb {
         Ok(films)
     }
 
-    /// Films to choose from for what a person typed: a title, one with its year, a link to the
-    /// film's page, or its IMDb ID.
-    pub fn find(&self, typed: &str) -> Result<Vec<Film>, Trouble> {
+    /// Films or shows to choose from for what a person typed: a title, one with its year, a link
+    /// to its page, or its IMDb ID.
+    pub fn find(&self, typed: &str, kind: ItemType) -> Result<Vec<Film>, Trouble> {
+        let is_show = kind == ItemType::Show;
         let ids: Vec<u64> = match Typed::read(typed) {
             Typed::Tmdb(id) => vec![id],
-            Typed::Imdb(id) => self.by_imdb(&id)?.into_iter().collect(),
+            Typed::Imdb(id) => self.by_imdb(&id, kind)?.into_iter().collect(),
+            Typed::Title(title, year) if is_show => self.find_shows(&title, year)?,
             Typed::Title(title, year) => {
                 let mut found = self.search(&title, year, false)?;
                 if found.is_empty() && year.is_some() {
@@ -148,18 +154,20 @@ impl Tmdb {
         };
         let mut films = Vec::new();
         for id in ids.into_iter().take(OFFERED) {
-            films.extend(self.film(id)?.map(|(film, _)| film));
+            let found = if is_show { self.show(id, &[])? } else { self.film(id)? };
+            films.extend(found.map(|(film, _)| film));
         }
         Ok(films)
     }
 
-    pub(super) fn by_imdb(&self, imdb: &str) -> Result<Option<u64>, Trouble> {
+    pub(super) fn by_imdb(&self, imdb: &str, kind: ItemType) -> Result<Option<u64>, Trouble> {
         // It goes in the address, so only what an IMDb ID can be.
         if !imdb.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Ok(None);
         }
         let answer = self.get(&format!("/find/{imdb}"), &[("external_source", "imdb_id")])?;
-        Ok(answer.and_then(|a| a["movie_results"][0]["id"].as_u64()))
+        let results = if kind == ItemType::Show { "tv_results" } else { "movie_results" };
+        Ok(answer.and_then(|a| a[results][0]["id"].as_u64()))
     }
 
     /// A picture's bytes, or `None` when it's gone. It needs no key.
@@ -178,7 +186,7 @@ impl Tmdb {
     }
 
     /// Asks the API. `None` when there's no such thing.
-    fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Option<Json>, Trouble> {
+    pub(super) fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Option<Json>, Trouble> {
         for attempt in 1.. {
             self.wait_for_turn();
             let mut request = self.agent.get(format!("{}{path}", self.api)).query("language", "en-US");
@@ -229,10 +237,11 @@ pub(super) struct Hit {
 }
 
 impl Hit {
-    fn read(json: &Json) -> Option<Hit> {
-        let title = |key: &str| json[key].as_str().unwrap_or_default().to_owned();
-        let year = json["release_date"].as_str().and_then(|d| d.get(..4)?.parse().ok());
-        Some(Hit { id: json["id"].as_u64()?, year, titles: [title("title"), title("original_title")] })
+    pub(super) fn read(json: &Json) -> Option<Hit> {
+        let either = |film: &str, show: &str| json[film].as_str().or(json[show].as_str()).unwrap_or_default();
+        let year = either("release_date", "first_air_date").get(..4).and_then(|y| y.parse().ok());
+        let titles = [either("title", "name"), either("original_title", "original_name")];
+        Some(Hit { id: json["id"].as_u64()?, year, titles: titles.map(str::to_owned) })
     }
 }
 
@@ -246,7 +255,8 @@ enum Typed {
 impl Typed {
     fn read(typed: &str) -> Typed {
         let typed = typed.trim();
-        if let Some((_, rest)) = typed.split_once("themoviedb.org/movie/") {
+        let link = |kind: &str| typed.split_once(&format!("themoviedb.org/{kind}/"));
+        if let Some((_, rest)) = link("movie").or_else(|| link("tv")) {
             let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
             if let Ok(id) = rest[..end].parse() {
                 return Typed::Tmdb(id);
@@ -282,7 +292,7 @@ fn away(e: ureq::Error) -> Trouble {
 fn first_shown(json: &Json) -> Option<String> {
     let countries = json["release_dates"]["results"].as_array().into_iter().flatten();
     let dates = countries.flat_map(|c| c["release_dates"].as_array().into_iter().flatten());
-    let dates = dates.map(|d| &d["release_date"]).chain([&json["release_date"]]);
+    let dates = dates.map(|d| &d["release_date"]).chain([&json["release_date"], &json["first_air_date"]]);
     dates.filter_map(|d| d.as_str()?.get(..10)).min().map(str::to_owned)
 }
 
@@ -307,54 +317,78 @@ fn languages(json: &Json) -> Vec<String> {
     out
 }
 
-/// Reads a film's details, and every title it has gone by.
-fn film(json: &Json) -> Option<(Film, Vec<String>)> {
-    let text = |v: &Json| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+pub(super) fn text(v: &Json) -> Option<String> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// Reads a film's details or a show's, and every title it has gone by. The two differ in what a
+/// few things are called.
+pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
     let names = |list: &Json, key: &str| -> Vec<String> {
         list.as_array().into_iter().flatten().filter_map(|v| text(&v[key])).collect()
     };
-    let title = text(&json["title"]).or_else(|| text(&json["original_title"]))?;
+    let either = |film: &str, show: &str| text(&json[film]).or_else(|| text(&json[show]));
+    let title = either("title", "name").or_else(|| either("original_title", "original_name"))?;
     let mut credits = Vec::new();
-    for person in json["credits"]["crew"].as_array().into_iter().flatten() {
-        let role = match person["job"].as_str().unwrap_or_default() {
-            "Director" => Role::Director,
-            "Writer" | "Screenplay" | "Story" => Role::Writer,
-            "Director of Photography" => Role::Cinematographer,
-            "Original Music Composer" => Role::Composer,
-            "Editor" => Role::Editor,
-            _ => continue,
-        };
+    let mut add = |person: &Json, role: Role| {
         if let (Some(id), Some(name)) = (person["id"].as_u64(), text(&person["name"])) {
             credits.push(Credit { person: id, name, role, character: None });
         }
+    };
+    json["created_by"].as_array().into_iter().flatten().for_each(|p| add(p, Role::Creator));
+    for all in [&json["credits"], &json["aggregate_credits"]] {
+        for person in all["crew"].as_array().into_iter().flatten() {
+            // A show's people have a list of what they did.
+            let jobs = person["jobs"].as_array().into_iter().flatten().map(|j| &j["job"]);
+            for job in jobs.chain([&person["job"]]).filter_map(Json::as_str) {
+                match job {
+                    "Director" => add(person, Role::Director),
+                    "Writer" | "Screenplay" | "Story" => add(person, Role::Writer),
+                    "Director of Photography" => add(person, Role::Cinematographer),
+                    "Original Music Composer" => add(person, Role::Composer),
+                    "Editor" => add(person, Role::Editor),
+                    _ => {}
+                }
+            }
+        }
     }
-    let mut cast: Vec<&Json> = json["credits"]["cast"].as_array().into_iter().flatten().collect();
+    let mut cast: Vec<&Json> = [&json["credits"], &json["aggregate_credits"]]
+        .into_iter()
+        .flat_map(|all| all["cast"].as_array().into_iter().flatten())
+        .collect();
     cast.sort_by_key(|p| p["order"].as_u64().unwrap_or(u64::MAX));
     credits.extend(cast.into_iter().take(CAST).filter_map(|p| {
-        let character = text(&p["character"]);
+        let character = text(&p["character"]).or_else(|| text(&p["roles"][0]["character"]));
         Some(Credit { person: p["id"].as_u64()?, name: text(&p["name"])?, role: Role::Cast, character })
     }));
+    let mut studios = names(&json["networks"], "name");
+    if studios.is_empty() {
+        studios = names(&json["production_companies"], "name");
+    }
     let found = Film {
         id: json["id"].as_u64()?,
-        original_title: text(&json["original_title"]).unwrap_or_else(|| title.clone()),
+        is_show: false,
+        original_title: either("original_title", "original_name").unwrap_or_else(|| title.clone()),
         released: first_shown(json),
         minutes: json["runtime"].as_u64().filter(|m| *m > 0).and_then(|m| m.try_into().ok()),
         overview: text(&json["overview"]).unwrap_or_default(),
         genres: names(&json["genres"], "name"),
         languages: languages(json),
         countries: names(&json["production_countries"], "name"),
-        studios: names(&json["production_companies"], "name"),
+        studios,
         collection: text(&json["belongs_to_collection"]["name"]).map(|c| c.trim_end_matches(" Collection").to_owned()),
-        imdb: text(&json["imdb_id"]),
+        imdb: text(&json["imdb_id"]).or_else(|| text(&json["external_ids"]["imdb_id"])),
         poster: text(&json["poster_path"]),
         backdrop: text(&json["backdrop_path"]),
         credits,
+        seasons: Vec::new(),
         title,
     };
     let mut titles = vec![found.title.clone(), found.original_title.clone()];
     titles.extend(names(&json["alternative_titles"]["titles"], "title"));
+    titles.extend(names(&json["alternative_titles"]["results"], "title"));
     let translated = json["translations"]["translations"].as_array().into_iter().flatten();
-    titles.extend(translated.filter_map(|t| text(&t["data"]["title"])));
+    titles.extend(translated.flat_map(|t| [text(&t["data"]["title"]), text(&t["data"]["name"])]).flatten());
     Some((found, titles))
 }
 
@@ -537,7 +571,7 @@ pub(crate) mod tests {
             ("/search/movie?query=Blade%20Runner%202049", 200, r#"{"results":[{"id":9}]}"#.into()),
             ("/movie/9", 200, film),
         ]);
-        let found = server.client("k").find("Blade Runner 2049").unwrap();
+        let found = server.client("k").find("Blade Runner 2049", ItemType::Movie).unwrap();
         assert_eq!(found.iter().map(|f| f.id).collect::<Vec<_>>(), [9], "2049 isn't its year");
     }
 

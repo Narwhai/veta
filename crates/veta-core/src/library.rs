@@ -8,6 +8,7 @@ mod artwork;
 mod backup;
 mod films;
 mod schema;
+mod series;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +28,7 @@ use crate::value::{Kind, text_key};
 
 pub use apply::Report;
 pub use artwork::Artwork;
+pub use series::has_status;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -56,6 +58,8 @@ pub struct Library {
     catalog: Catalog,
     roots: Vec<Root>,
     items: Vec<Item>,
+    /// Where each is among them.
+    places: HashMap<ItemId, usize>,
     views: Vec<View>,
     titles: Titles,
 }
@@ -91,12 +95,16 @@ impl Library {
             catalog: Catalog::default(),
             roots: Vec::new(),
             items: Vec::new(),
+            places: HashMap::new(),
             views: Vec::new(),
             titles: Titles::default(),
         };
         library.reload()?;
         let (views, warnings) = read_views(&library.db)?;
         library.views = views;
+        let kinds = library.kinds()?;
+        library.gather()?;
+        library.welcome_kinds(&kinds)?;
         Ok((library, warnings))
     }
 
@@ -114,7 +122,7 @@ impl Library {
     }
 
     pub fn item(&self, id: ItemId) -> Option<&Item> {
-        self.items.iter().find(|i| i.id == id)
+        self.places.get(&id).map(|&at| &self.items[at])
     }
 
     pub fn views(&self) -> &[View] {
@@ -163,16 +171,25 @@ impl Library {
         self.catalog = read_catalog(&self.db)?;
         self.roots = read_roots(&self.db)?;
         self.items = self.read_items(None)?;
-        self.items.sort_by(Item::library_order);
+        self.sort();
         Ok(())
+    }
+
+    fn sort(&mut self) {
+        self.items.sort_by(Item::library_order);
+        self.places = self.items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
     }
 
     /// Reads one item again after a change to it.
     fn refresh(&mut self, id: ItemId) -> Result<()> {
+        // A series and what's in it depend on each other.
+        if self.item(id).is_none_or(|i| i.parent.is_some() || i.is_series()) {
+            return self.reload();
+        }
         let fresh = self.read_items(Some(id))?;
         self.items.retain(|i| i.id != id);
         self.items.extend(fresh);
-        self.items.sort_by(Item::library_order);
+        self.sort();
         Ok(())
     }
 
@@ -194,7 +211,7 @@ impl Library {
         let mut meta = self.cache.prepare("SELECT meta FROM readings WHERE fingerprint = ? AND meta IS NOT NULL")?;
         let roots: HashMap<RootId, &Path> = self.roots.iter().map(|r| (r.id, r.path.as_path())).collect();
         let mut stmt = self.db.prepare(
-            "SELECT i.id, i.type, i.added, f.id, f.root, f.path, f.size, f.missing_since, f.fingerprint
+            "SELECT i.id, i.type, i.added, f.id, f.root, f.path, f.size, f.missing_since, f.fingerprint, i.parent
              FROM items i JOIN files f ON f.item = i.id JOIN roots r ON r.id = f.root
              WHERE r.active AND (?1 IS NULL OR i.id = ?1) ORDER BY i.id, f.id",
         )?;
@@ -205,15 +222,14 @@ impl Library {
             let item = ItemId::parse(&id).ok_or("Unreadable item id")?;
             if items.last().is_none_or(|p| p.id != item) {
                 let item_type: String = row.get(1)?;
+                let item_type = ItemType::from_code(&item_type).ok_or("Unknown item type")?;
                 items.push(Parts {
-                    id: item,
-                    item_type: ItemType::from_code(&item_type).ok_or("Unknown item type")?,
-                    added: row.get(2)?,
                     opened: opened.get(&id).copied(),
-                    files: Vec::new(),
                     edits: edits.remove(&id).unwrap_or_default(),
                     matched: matches.remove(&id).unwrap_or_default(),
                     titles: self.titles,
+                    parent: row.get::<_, Option<String>>(9)?.as_deref().and_then(ItemId::parse),
+                    ..Parts::new(item, item_type, row.get(2)?)
                 });
             }
             let relative: String = row.get(5)?;
@@ -230,7 +246,48 @@ impl Library {
             };
             items.last_mut().expect("pushed above").files.push((file, said, name));
         }
-        Ok(items.into_iter().map(|parts| Item::resolve(&self.catalog, parts)).collect())
+        let mut series: HashMap<ItemId, Parts> = HashMap::new();
+        for parent in items.iter().filter_map(|parts| parts.parent) {
+            if series.contains_key(&parent) {
+                continue;
+            }
+            let id = parent.to_string();
+            let item_type: String = self.db.query_row("SELECT type FROM items WHERE id = ?", [&id], |r| r.get(0))?;
+            let item_type = ItemType::from_code(&item_type).ok_or("Unknown item type")?;
+            let parts = Parts {
+                edits: edits.remove(&id).unwrap_or_default(),
+                matched: matches.remove(&id).unwrap_or_default(),
+                titles: self.titles,
+                ..Parts::new(parent, item_type, 0)
+            };
+            series.insert(parent, parts);
+        }
+        let mut stills: HashMap<ItemId, String> = HashMap::new();
+        for parts in &mut items {
+            let Some(show) = parts.parent.and_then(|p| series.get(&p)?.matched.film()) else { continue };
+            let number = |id: &str| parts.first(id).and_then(|n| n.parse().ok());
+            let Some(aired) = number(id::EPISODE).and_then(|n| show.episode(number(id::SEASON), n)) else { continue };
+            stills.extend(aired.1.still.clone().map(|still| (parts.id, still)));
+            parts.episode = Some(aired.1.metadata(aired.0));
+        }
+        let mut items: Vec<Item> = items.into_iter().map(|parts| Item::resolve(&self.catalog, parts)).collect();
+        for item in &mut items {
+            item.still = stills.remove(&item.id);
+        }
+        for (id, mut parts) in series {
+            let mut inside: Vec<&Item> = items.iter().filter(|i| i.parent == Some(id)).collect();
+            inside.sort_by(|a, b| series::in_order(a, b));
+            let derived = series::derive(&inside);
+            let children: Vec<ItemId> = inside.iter().map(|i| i.id).collect();
+            (parts.said, parts.counted) = (derived.said, derived.counted);
+            (parts.added, parts.opened) = (derived.added, derived.opened);
+            let mut item = Item::resolve(&self.catalog, parts);
+            item.children = children;
+            let title = item.title().to_owned();
+            items.iter_mut().filter(|i| i.parent == Some(id)).for_each(|i| i.name_series(&title));
+            items.push(item);
+        }
+        Ok(items)
     }
 
     /// A transaction that holds the write lock from the start, so what it checks stays true.
@@ -340,8 +397,9 @@ impl Library {
                 stored.push(value);
             }
         }
-        write_edit(&self.db, item, &property.id, &stored)?;
-        self.refresh(item)
+        let id = property.id.clone();
+        write_edit(&self.db, item, &id, &stored)?;
+        self.changed(item, &id)
     }
 
     /// Drops what was typed, going back to what the files say.
@@ -350,7 +408,35 @@ impl Library {
             "DELETE FROM edits WHERE item = ? AND property = ?",
             params![item.to_string(), property.as_str()],
         )?;
-        self.refresh(item)
+        self.changed(item, property)
+    }
+
+    /// Reads an item again after a property of it changed. An episode whose series changed goes
+    /// to that one.
+    fn changed(&mut self, item: ItemId, property: &PropertyId) -> Result<()> {
+        let is_part = self.item(item).is_some_and(|i| i.item_type.series().is_some());
+        if is_part && property.as_str() == id::SERIES { self.regather(item) } else { self.refresh(item) }
+    }
+
+    /// Sets a property on many items at once, or with no values goes back on all of them to what
+    /// their files say.
+    pub fn set_all(&mut self, items: &[ItemId], property: &PropertyId, values: &[String]) -> Result<()> {
+        let kind = self.catalog.get(property).ok_or("Unknown property")?.kind;
+        let stored = values.iter().map(|v| kind.normalize(v)).collect::<std::result::Result<Vec<_>, _>>()?;
+        let tx = self.begin()?;
+        for item in items {
+            match stored.is_empty() {
+                true => {
+                    _ = tx.execute(
+                        "DELETE FROM edits WHERE item = ? AND property = ?",
+                        params![item.to_string(), property.as_str()],
+                    )?
+                }
+                false => write_edit(&tx, *item, property, &stored)?,
+            }
+        }
+        tx.commit()?;
+        self.reload()
     }
 
     /// How the library already spells a reusable value: "autumn" is "Autumn" if that's in use.
@@ -383,7 +469,7 @@ impl Library {
     /// Changes what an item is.
     pub fn set_type(&mut self, item: ItemId, item_type: ItemType) -> Result<()> {
         self.db.execute("UPDATE items SET type = ? WHERE id = ?", params![item_type.code(), item.to_string()])?;
-        self.refresh(item)
+        self.regather(item)
     }
 
     /// Makes two items one, with the files of both. What's typed on `into` wins.
@@ -397,10 +483,10 @@ impl Library {
         tx.execute("UPDATE OR IGNORE edits SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE OR IGNORE matches SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE openings SET item = ?1 WHERE item = ?2", ids)?;
+        tx.execute("UPDATE items SET parent = ?1 WHERE parent = ?2", ids)?;
         tx.execute("DELETE FROM items WHERE id = ?2 AND ?1 <> ?2", ids)?;
         tx.commit()?;
-        self.items.retain(|i| i.id != from);
-        self.refresh(into)
+        self.reload()
     }
 
     /// Gives a file an item of its own. What was typed stays with the item it leaves.
@@ -409,7 +495,7 @@ impl Library {
         if item.files.len() < 2 {
             return Err("It's the item's only file.".into());
         }
-        let (old, new, item_type, added) = (item.id, ItemId::new(), item.item_type, item.added);
+        let (new, item_type, added) = (ItemId::new(), item.item_type, item.added);
         let tx = self.begin()?;
         tx.execute(
             "INSERT INTO items(id, type, added) VALUES (?,?,?)",
@@ -417,8 +503,8 @@ impl Library {
         )?;
         tx.execute("UPDATE files SET item = ? WHERE id = ?", params![new.to_string(), file.0])?;
         tx.commit()?;
-        self.refresh(old)?;
-        self.refresh(new)?;
+        self.reload()?;
+        self.gather()?;
         Ok(new)
     }
 

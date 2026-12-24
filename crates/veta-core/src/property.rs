@@ -15,20 +15,37 @@ use crate::value::Kind;
 pub enum ItemType {
     Book,
     Movie,
-    /// One episode of a series.
+    /// A series of episodes.
+    Show,
+    /// One episode of a show.
     Episode,
+    /// A comic or manga: a series of volumes, or one that's whole by itself.
+    Comic,
+    /// One volume, issue or chapter of a comic.
+    Volume,
     /// Any other video: a recording, a lecture, a clip.
     Video,
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 4] = [ItemType::Book, ItemType::Movie, ItemType::Episode, ItemType::Video];
+    pub const ALL: [ItemType; 7] = [
+        ItemType::Book,
+        ItemType::Movie,
+        ItemType::Show,
+        ItemType::Episode,
+        ItemType::Comic,
+        ItemType::Volume,
+        ItemType::Video,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ItemType::Book => "Book",
             ItemType::Movie => "Movie",
+            ItemType::Show => "Show",
             ItemType::Episode => "Episode",
+            ItemType::Comic => "Comic",
+            ItemType::Volume => "Volume",
             ItemType::Video => "Video",
         }
     }
@@ -38,13 +55,35 @@ impl ItemType {
         match self {
             ItemType::Book => "book",
             ItemType::Movie => "movie",
+            ItemType::Show => "show",
             ItemType::Episode => "episode",
+            ItemType::Comic => "comic",
+            ItemType::Volume => "volume",
             ItemType::Video => "video",
         }
     }
 
     pub fn from_code(code: &str) -> Option<ItemType> {
         ItemType::ALL.into_iter().find(|t| t.code() == code)
+    }
+
+    /// What it's a part of, if it's a part.
+    pub fn series(self) -> Option<ItemType> {
+        match self {
+            ItemType::Episode => Some(ItemType::Show),
+            ItemType::Volume => Some(ItemType::Comic),
+            _ => None,
+        }
+    }
+
+    /// Whether it's read rather than watched.
+    pub fn is_read(self) -> bool {
+        matches!(self, ItemType::Book | ItemType::Comic | ItemType::Volume)
+    }
+
+    /// Whether TMDB knows about its kind.
+    pub fn is_on_tmdb(self) -> bool {
+        matches!(self, ItemType::Movie | ItemType::Show)
     }
 }
 
@@ -150,6 +189,13 @@ pub mod id {
     pub const STUDIO: &str = "studio";
     pub const MATCH: &str = "match";
     pub const OPENED: &str = "opened";
+    pub const ARTIST: &str = "artist";
+    pub const CREATOR: &str = "creator";
+    pub const CHAPTER: &str = "chapter";
+    pub const PAGES: &str = "pages";
+    /// How many episodes or volumes a series has here.
+    pub const PARTS: &str = "parts";
+    pub const PARTS_FINISHED: &str = "parts_finished";
     pub const SEASON: &str = "season";
     pub const EPISODE: &str = "episode";
     pub const DURATION: &str = "duration";
@@ -163,46 +209,54 @@ pub mod id {
 }
 
 fn builtins() -> Vec<Property> {
-    use ItemType::{Book, Episode, Movie, Video};
+    use ItemType::{Book, Comic, Episode, Movie, Show, Video, Volume};
     use Kind::{Date, Duration, List, Notes, Number, Size, Text};
     use Origin::{Builtin, Computed};
-    const SCREEN: &[ItemType] = &[Movie, Episode, Video];
+    const SCREEN: &[ItemType] = &[Movie, Show, Episode, Video];
+    const FILM: &[ItemType] = &[Movie, Show, Episode];
+    const PAPER: &[ItemType] = &[Book, Comic, Volume];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 43] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 49] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
-        (id::ENGLISH_TITLE, "English title", Text, Builtin, &[Movie, Episode]),
-        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Movie, Episode]),
-        (id::AUTHOR, "Author", List, Builtin, &[Book]),
-        (id::TRANSLATOR, "Translator", List, Builtin, &[Book]),
-        (id::DIRECTOR, "Director", List, Builtin, &[Movie, Episode]),
-        (id::WRITER, "Writer", List, Builtin, &[Movie, Episode]),
-        (id::CAST, "Cast", List, Builtin, &[Movie, Episode]),
-        (id::CINEMATOGRAPHER, "Cinematographer", List, Builtin, &[Movie, Episode]),
-        (id::COMPOSER, "Composer", List, Builtin, &[Movie, Episode]),
-        (id::SERIES, "Series", Text, Builtin, &[Book, Movie, Episode]),
-        (id::SERIES_NUMBER, "Number in series", Number, Builtin, &[Book]),
+        (id::ENGLISH_TITLE, "English title", Text, Builtin, FILM),
+        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, FILM),
+        (id::AUTHOR, "Author", List, Builtin, PAPER),
+        (id::ARTIST, "Artist", List, Builtin, &[Comic, Volume]),
+        (id::TRANSLATOR, "Translator", List, Builtin, PAPER),
+        (id::CREATOR, "Creator", List, Builtin, &[Show]),
+        (id::DIRECTOR, "Director", List, Builtin, FILM),
+        (id::WRITER, "Writer", List, Builtin, FILM),
+        (id::CAST, "Cast", List, Builtin, FILM),
+        (id::CINEMATOGRAPHER, "Cinematographer", List, Builtin, FILM),
+        (id::COMPOSER, "Composer", List, Builtin, FILM),
+        (id::SERIES, "Series", Text, Builtin, &[Book, Movie, Episode, Volume]),
+        (id::SERIES_NUMBER, "Number in series", Number, Builtin, &[Book, Volume]),
+        (id::CHAPTER, "Chapter", Number, Builtin, &[Volume]),
         (id::SEASON, "Season", Number, Builtin, &[Episode]),
         (id::EPISODE, "Episode", Number, Builtin, &[Episode]),
         (id::YEAR, "Year", Number, Builtin, &[]),
-        (id::PUBLISHED, "Date published", Date, Builtin, &[Book]),
-        (id::RELEASED, "Release date", Date, Builtin, &[Movie, Episode]),
-        (id::PUBLISHER, "Publisher", Text, Builtin, &[Book]),
+        (id::PUBLISHED, "Date published", Date, Builtin, PAPER),
+        (id::RELEASED, "Release date", Date, Builtin, FILM),
+        (id::PUBLISHER, "Publisher", Text, Builtin, PAPER),
         (id::GENRE, "Genre", List, Builtin, &[]),
-        (id::COUNTRY, "Country", List, Builtin, &[Movie, Episode]),
+        (id::COUNTRY, "Country", List, Builtin, FILM),
         (id::LANGUAGE, "Language", List, Builtin, &[]),
-        (id::STUDIO, "Studio", List, Builtin, &[Movie, Episode]),
+        (id::STUDIO, "Studio", List, Builtin, FILM),
         (id::AUDIO_LANGUAGE, "Audio language", List, Builtin, SCREEN),
         (id::SUBTITLE_LANGUAGE, "Subtitle language", List, Builtin, SCREEN),
         (id::STATUS, "Status", Text, Builtin, &[]),
         (id::PROGRESS, "Progress", Number, Builtin, &[]),
         (id::RATING, "Rating", Number, Builtin, &[]),
         (id::DESCRIPTION, "Description", Notes, Builtin, &[]),
-        (id::ISBN, "ISBN", List, Builtin, &[Book]),
-        (id::IMDB, "IMDb ID", Text, Builtin, &[Movie, Episode]),
-        (id::TMDB, "TMDB ID", Text, Computed, &[Movie]),
-        (id::MATCH, "TMDB match", Text, Computed, &[Movie]),
+        (id::ISBN, "ISBN", List, Builtin, PAPER),
+        (id::IMDB, "IMDb ID", Text, Builtin, FILM),
+        (id::TMDB, "TMDB ID", Text, Computed, &[Movie, Show]),
+        (id::MATCH, "TMDB match", Text, Computed, &[Movie, Show]),
         (id::TYPE, "Type", Text, Computed, &[]),
+        (id::PARTS, "Parts", Number, Computed, &[Show, Comic]),
+        (id::PARTS_FINISHED, "Parts finished", Number, Computed, &[Show, Comic]),
+        (id::PAGES, "Pages", Number, Computed, &[Comic, Volume]),
         (id::DURATION, "Duration", Duration, Computed, SCREEN),
         (id::RESOLUTION, "Resolution", Text, Computed, SCREEN),
         (id::VIDEO_CODEC, "Video codec", Text, Computed, SCREEN),

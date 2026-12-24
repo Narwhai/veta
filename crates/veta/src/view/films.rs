@@ -22,9 +22,9 @@ pub fn offer(s: &App, p: &Palette) -> Option<El> {
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(text("Get posters, directors and casts for your films?").font(TITLE).color(p.tx))
+        .child(text("Get posters, casts and more for your films and shows?").font(TITLE).color(p.tx))
         .child(
-            text("Veta can look them up on TMDB, a free film database. That sends TMDB their titles, directors and years.")
+            text("Veta can look them up on TMDB, a free film and TV database. That sends TMDB their titles, directors and years.")
                 .font(SMALL)
                 .color(p.tx2)
                 .wrap(),
@@ -66,9 +66,10 @@ fn quiet(key: impl Into<String>, label: &str, p: &Palette) -> El {
 
 /// What an item's page offers for its film, beside Watch and Show in folder.
 pub fn actions(s: &App, item: &Item, p: &Palette) -> Vec<El> {
-    if item.item_type != ItemType::Movie {
+    if !item.item_type.is_on_tmdb() {
         return Vec::new();
     }
+    let is_show = item.item_type == ItemType::Show;
     let id = item.id;
     let mut out = Vec::new();
     if let Some(film) = item.film() {
@@ -83,7 +84,12 @@ pub fn actions(s: &App, item: &Item, p: &Palette) -> Vec<El> {
     }
     let is_open = s.films.finder.as_ref().is_some_and(|f| f.item == id);
     if s.can_look_up() && !is_open && !matches!(item.matched, Match::Unsure(_)) {
-        let label = if item.film().is_some() { "Wrong film?" } else { "Find film…" };
+        let label = match (item.film().is_some(), is_show) {
+            (true, false) => "Wrong film?",
+            (true, true) => "Wrong show?",
+            (false, false) => "Find film…",
+            (false, true) => "Find show…",
+        };
         out.push(
             button("film-find", &icons::SEARCH, label, false, p)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.start_finding(id, tx)),
@@ -105,7 +111,7 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
         Some(f) if f.is_searching() => Some("Searching…".to_owned()),
         Some(f) if f.error.is_some() => f.error.clone(),
         Some(f) if f.films.as_ref().is_some_and(Vec::is_empty) => {
-            Some("TMDB has no film by that name. Try its original title, or paste a link to its TMDB page.".to_owned())
+            Some("TMDB has nothing by that name. Try its original title, or paste a link to its TMDB page.".to_owned())
         }
         _ => None,
     };
@@ -139,7 +145,11 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
                 .child(quiet("film-search-close", "Cancel", p).on_press(|s: &mut App| s.films.finder = None))
         }
         None => {
-            let asked = if films.len() == 1 { "Is it this one?" } else { "Which film is this?" };
+            let asked = match (films.len(), item.item_type) {
+                (1, _) => "Is it this one?",
+                (_, ItemType::Show) => "Which show is this?",
+                _ => "Which film is this?",
+            };
             row().w_full().child(text(asked).font(GROUP).color(p.tx))
         }
     };
@@ -230,7 +240,7 @@ pub fn matches_page(s: &App, p: &Palette, kit: &Kit) -> El {
     let about = match items.len() {
         0 => "Nothing left to check.",
         _ => {
-            "These could be one of several films, or didn't quite agree with the one that was found. Press the right one's poster."
+            "These could be one of several, or didn't quite agree with the one that was found. Press the right one's poster."
         }
     };
     let sections = items.into_iter().map(|item| {
@@ -273,17 +283,22 @@ pub fn matches_page(s: &App, p: &Palette, kit: &Kit) -> El {
             col()
                 .gap(10.0)
                 .child(back_button(s, p))
-                .child(text("Films to check").font(PAGE_TITLE).color(p.tx))
+                .child(text(sentence(&format!("{} to check", s.to_check_word()))).font(PAGE_TITLE).color(p.tx))
                 .child(text(about).key("matches-about").font(BODY).color(p.tx3).wrap()),
         )
         .children(sections);
     col().key("matches-page").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(body)
 }
 
+fn sentence(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 /// What looking films up is doing, or needs, in the header.
 pub fn status(s: &App, p: &Palette) -> Option<El> {
     if let Some(run) = &s.films.run {
-        return Some(super::header::progress("films-status", "Looking up films", run.done, run.total, p));
+        return Some(super::header::progress("films-status", "Looking things up", run.done, run.total, p));
     }
     if let Some(trouble) = &s.films.trouble {
         let said = match trouble {
@@ -299,7 +314,12 @@ pub fn status(s: &App, p: &Palette) -> Option<El> {
     let count = s.to_check().count();
     let on = s.page == Page::Matches;
     (count > 0).then(|| {
-        let said = if count == 1 { "1 film to check".to_owned() } else { format!("{count} films to check") };
+        let word = s.to_check_word();
+        let said = if count == 1 {
+            format!("1 {} to check", word.trim_end_matches('s'))
+        } else {
+            format!("{count} {word} to check")
+        };
         menu_row("films-check", &icons::MOVIE, &said, p)
             .fill(p.ui.alpha(if on { 0.55 } else { 0.0 }))
             .on_press(|s: &mut App| s.show_matches())
@@ -368,7 +388,7 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
         .pt(4.0)
         .child(el().size(92.0, 12.0).center().child(icon(&icons::TMDB_LOGO, 92.0)))
         .child(text(online::NOTICE).font(SMALL).color(p.tx3).wrap().shrink());
-    let about = "Veta can look your films up on TMDB for posters, directors, casts and more. That sends TMDB their titles, directors, years and IMDb IDs, and nothing else. What you typed yourself always stays.";
+    let about = "Veta can look your films and shows up on TMDB for posters, directors, casts and more. That sends TMDB their titles, directors, years and IMDb IDs, and nothing else. What you typed yourself always stays.";
     let label = |t: Titles| match t {
         Titles::English => "English",
         Titles::Latin => "Original, if in Latin letters",

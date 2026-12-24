@@ -6,7 +6,8 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 
 - `crates/veta-core`: the library, with no user interface. `value` and `property` say what values
   are, `query` evaluates views, `extract` reads files and their names, `scan` looks through folders,
-  `library` is the database. `online` looks films up on TMDB and decides which one an item is.
+  `library` is the database, and `library/series.rs` puts episodes and volumes in their series.
+  `online` looks films and shows up on TMDB and decides which one an item is.
 - `crates/veta`: the app, built with Rune. `app` is its state and everything that changes it, `view`
   draws it, `art` loads covers, posters and stills. `app/home.rs` works out what Home shows. The look and many controls come from Peri (`~/Repos/peri`).
 - `crates/veta-cli`: drives the core from a terminal, for development.

@@ -11,7 +11,7 @@ use crate::property::{ItemType, id};
 pub fn guess(path: &Path, format: Format) -> (ItemType, Metadata) {
     let mut out = Metadata::new();
     let stem = path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default();
-    if format.is_book() {
+    if format != Format::Video {
         push(&mut out, id::TITLE, stem.replace('_', " "));
         return (ItemType::Book, out);
     }
@@ -32,9 +32,10 @@ pub fn guess(path: &Path, format: Format) -> (ItemType, Metadata) {
     };
     if let Some((season, episode, title)) = name.episode {
         push(&mut out, id::SERIES, &name.title);
-        push(&mut out, id::SEASON, season.to_string());
+        push(&mut out, id::SEASON, season.map(|s| s.to_string()).unwrap_or_default());
         push(&mut out, id::EPISODE, episode.to_string());
-        let title = if title.is_empty() { format!("{} S{season:02}E{episode:02}", name.title) } else { title };
+        let place = season.map_or_else(|| format!("E{episode:02}"), |season| format!("S{season:02}E{episode:02}"));
+        let title = if title.is_empty() { format!("{} {place}", name.title) } else { title };
         push(&mut out, id::TITLE, title.trim());
     } else {
         push(&mut out, id::TITLE, name.title);
@@ -82,8 +83,8 @@ struct Name {
     title: String,
     year: Option<u32>,
     directors: Vec<String>,
-    /// Season, episode, and the episode's title.
-    episode: Option<(u32, u32, String)>,
+    /// Season, episode, and the episode's title. Anime often counts through all the seasons.
+    episode: Option<(Option<u32>, u32, String)>,
     imdb: Option<String>,
     is_release: bool,
     /// "Part 4", "CD2": one piece of something.
@@ -102,6 +103,12 @@ impl Name {
         if spaces == 0 {
             text = text.replace('+', " ");
         }
+        // "[Group] Title", as anime is named.
+        let group = text.trim_start().strip_prefix('[').and_then(|t| t.split_once(']')).map(|(_, rest)| rest.trim());
+        let is_by_group = group.is_some_and(|rest| rest.starts_with(char::is_alphanumeric));
+        if let Some(rest) = group.filter(|_| is_by_group) {
+            text = rest.to_owned();
+        }
         let words = words(&text);
         let release = words.iter().find(|(at, w)| *at > 0 && is_release_word(w)).map(|(at, _)| *at);
         let imdb = words.iter().find(|(_, w)| {
@@ -115,9 +122,20 @@ impl Name {
             is_part: words.windows(2).any(|w| is_part(w[0].1, w[1].1)) || words.iter().any(|(_, w)| is_part_word(w)),
             ..Name::default()
         };
-        let episode = words.iter().find_map(|(at, w)| Some((*at, w.len(), season_episode(w)?)));
+        let season_episode = words.iter().find_map(|(at, w)| {
+            let (season, episode) = season_episode(w)?;
+            Some((*at, w.len(), (Some(season), episode)))
+        });
+        // "Title - 05", or "05v2" when it was put right later. Only a group names films like that.
+        let counted = words.windows(2).find_map(|w| {
+            let number = w[1].1.split('v').next().unwrap_or_default();
+            let is_number = (2..=4).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+            let is_episode = is_by_group && w[0].1 == "-" && is_number;
+            is_episode.then(|| Some((w[0].0, w[1].0 + w[1].1.len() - w[0].0, (None, number.parse().ok()?))))?
+        });
+        let episode = season_episode.or(counted);
         if let Some((at, len, (season, number))) = episode {
-            let title = if at + len < end { tidy(&text[at + len..end]) } else { String::new() };
+            let title = if at + len < end { tidy(before_open(&text[at + len..end])) } else { String::new() };
             name.episode = Some((season, number, title));
             end = end.min(at);
         }
@@ -139,12 +157,18 @@ impl Name {
         }
         // What's in square brackets after the title is about the copy.
         let title = if start > 0 { text[start..end].split('[').next().unwrap_or_default() } else { &text[..end] };
-        name.title = tidy(title);
+        name.title = tidy(before_open(title));
         if name.title.is_empty() {
             name.title = tidy(&text);
         }
         name
     }
+}
+
+/// What's before a bracket that's never closed, because what's in it was cut.
+fn before_open(text: &str) -> &str {
+    let open = text.rfind(['(', '[']).filter(|&at| at > 0 && !text[at..].contains([')', ']']));
+    open.map_or(text, |at| &text[..at])
 }
 
 /// Dots for spaces, keeping the ones in "U.S.A.".
@@ -338,6 +362,7 @@ mod tests {
                 "Gaza.MP4 | 2024 | Diaa Lagan+Mohannad El-Masria+Fuad Halwani",
             ),
             ("Holiday (2019) by the sea at 5.mkv", "Holiday | 2019"),
+            ("[Group] Hinata no Aoshigure (BD 1080p) [E339C4B8].mkv", "Hinata no Aoshigure"),
             ("Christmas.U.S.A.1949.DVDRip.x264-HANDJOB.mkv", "Christmas U.S.A | 1949"),
             ("As.I.Was.Moving.2000.1080p.mkv", "As I Was Moving | 2000"),
             (
@@ -357,6 +382,9 @@ mod tests {
                 "Blossoms Shanghai S01E03 | Blossoms Shanghai | 1 | 3",
             ),
             ("The Show (2010) - s02e10 - The One.mkv", "The One | 2010 | The Show | 2 | 10"),
+            ("[Group] Planetes - 05 [BD 1080p][A1B2C3D4].mkv", "Planetes E05 | Planetes | 5"),
+            ("[Group] One Piece - 1071v2 (1080p) [ABCD1234].mkv", "One Piece E1071 | One Piece | 1071"),
+            ("[Group] Monster - S01E02 - Downfall [1080p].mkv", "Downfall | Monster | 1 | 2"),
         ] {
             assert_eq!(video(path), (ItemType::Episode, want.to_owned()), "{path}");
         }

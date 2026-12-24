@@ -237,7 +237,7 @@ fn list(library: &Library, view: &View, search: &str, out: &mut impl Write) -> R
             .filter_map(|c| Some(catalog.get(c)?.kind.display(item.value(c.as_str()))))
             .map(|c| if c.is_empty() { "–".into() } else { c })
             .collect();
-        let gone = if item.is_available() { "" } else { "  (missing)" };
+        let gone = if library.is_available(item) { "" } else { "  (missing)" };
         Ok(writeln!(out, "{}  ·  {}{gone}", item.title(), cells.join("  ·  "))?)
     };
     let result = evaluate(view, catalog, library.items(), search);

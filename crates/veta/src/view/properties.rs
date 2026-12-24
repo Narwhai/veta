@@ -56,6 +56,9 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
         Some(Source::Online) => "From TMDB",
         Some(Source::File) => "From the file",
         Some(Source::Name) => "Guessed from the file's name",
+        Some(Source::Parts) if item.is_series() => "From what's in it",
+        Some(Source::Parts) => "From its series",
+        Some(Source::Computed) => "Worked out by Veta",
         _ => "Not set",
     };
     let name = text(property.name.clone())

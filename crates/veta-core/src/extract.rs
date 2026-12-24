@@ -1,6 +1,7 @@
 //! What files say about themselves: their metadata, and what can be guessed from their names.
 
 pub(crate) mod artwork;
+mod comic;
 mod epub;
 pub(crate) mod language;
 mod name;
@@ -20,6 +21,8 @@ const VIDEOS: [&str; 7] = ["mkv", "mp4", "m4v", "mov", "avi", "webm", "m2ts"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Epub,
+    /// Pictures in a zip.
+    Comic,
     Video,
 }
 
@@ -29,13 +32,10 @@ impl Format {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "epub" => Some(Format::Epub),
+            "cbz" => Some(Format::Comic),
             e if VIDEOS.contains(&e) => Some(Format::Video),
             _ => None,
         }
-    }
-
-    pub fn is_book(self) -> bool {
-        self == Format::Epub
     }
 }
 
@@ -51,6 +51,7 @@ pub enum Failure {
 pub fn read(path: &Path, format: Format) -> Result<Metadata, Failure> {
     match format {
         Format::Epub => epub::read(path),
+        Format::Comic => comic::read(path),
         Format::Video => video::read(path),
     }
 }
@@ -59,9 +60,15 @@ pub fn read(path: &Path, format: Format) -> Result<Metadata, Failure> {
 /// `reading` is what [`read`] gave, if it did.
 pub fn describe(path: &Path, reading: Option<&Metadata>) -> (ItemType, Metadata, Metadata) {
     let format = Format::of(path).unwrap_or(Format::Video);
-    let (mut item_type, name) = name::guess(path, format);
     let mut file = reading.cloned().unwrap_or_default();
-    if !format.is_book() {
+    if format == Format::Comic {
+        let (guessed, name) = comic::guess(path);
+        let is_part = [id::SERIES_NUMBER, id::CHAPTER].iter().any(|id| file.contains_key(*id));
+        let is_part = is_part && file.contains_key(id::SERIES);
+        return (if is_part { ItemType::Volume } else { guessed }, file, name);
+    }
+    let (mut item_type, name) = name::guess(path, format);
+    if format == Format::Video {
         // Someone wrote the year in the name, so its title was written with care too. Title tags
         // are mostly whatever the program that made the file put there.
         if name.contains_key(id::YEAR) {
@@ -86,8 +93,14 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
     let of_type = match item_type {
         ItemType::Book => joined("book", &[id::TITLE, id::AUTHOR]),
         ItemType::Movie => joined("movie", &[id::TITLE, id::YEAR]),
-        ItemType::Episode => joined("episode", &[id::SERIES, id::SEASON, id::EPISODE]),
-        ItemType::Video => None,
+        // One without a season counts through all of them.
+        ItemType::Episode => joined("episode", &[id::SERIES, id::SEASON, id::EPISODE])
+            .or_else(|| joined("episode-of-all", &[id::SERIES, id::EPISODE])),
+        ItemType::Comic => joined("comic", &[id::TITLE, id::YEAR]),
+        ItemType::Volume => {
+            joined("volume", &[id::SERIES, id::SERIES_NUMBER]).or_else(|| joined("chapter", &[id::SERIES, id::CHAPTER]))
+        }
+        ItemType::Show | ItemType::Video => None,
     };
     let isbns = get(id::ISBN).into_iter().flatten().map(|v| format!("isbn:{v}"));
     let ids = [id::IMDB, id::TMDB].into_iter().filter_map(|k| joined(k, &[k]));
@@ -95,7 +108,7 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
 }
 
 /// Letters and digits only, lowercased, so punctuation and spacing don't tell titles apart.
-fn letters(s: &str) -> String {
+pub(crate) fn letters(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 

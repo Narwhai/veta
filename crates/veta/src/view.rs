@@ -8,6 +8,7 @@ mod home;
 mod item;
 mod menus;
 mod properties;
+mod series;
 mod settings;
 mod sidebar;
 mod table;
@@ -142,7 +143,8 @@ fn type_icon(t: ItemType) -> &'static Icon {
     match t {
         ItemType::Book => &icons::BOOK,
         ItemType::Movie => &icons::MOVIE,
-        ItemType::Episode => &icons::EPISODE,
+        ItemType::Show | ItemType::Episode => &icons::EPISODE,
+        ItemType::Comic | ItemType::Volume => &icons::COMIC,
         ItemType::Video => &icons::VIDEO,
     }
 }
@@ -153,35 +155,49 @@ fn byline(item: &Item) -> String {
     let parts = match item.item_type {
         ItemType::Book => vec![shown(id::AUTHOR, Kind::List)],
         ItemType::Movie => vec![shown(id::YEAR, Kind::Number), shown(id::DIRECTOR, Kind::List)],
-        ItemType::Episode => {
-            let number = |id: &str, letter: &str| shown(id, Kind::Number).map(|n| format!("{letter}{n}"));
-            let place: Vec<String> =
-                [number(id::SEASON, "S"), number(id::EPISODE, "E")].into_iter().flatten().collect();
-            vec![shown(id::SERIES, Kind::Text), Some(place.join(" ")).filter(|s| !s.is_empty())]
-        }
+        ItemType::Show => vec![shown(id::YEAR, Kind::Number), parts_of(item)],
+        ItemType::Comic => vec![shown(id::AUTHOR, Kind::List), parts_of(item)],
+        ItemType::Episode | ItemType::Volume => vec![shown(id::SERIES, Kind::Text), item.label()],
         ItemType::Video => vec![shown(id::DURATION, Kind::Duration), shown(id::YEAR, Kind::Number)],
     };
     parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
 }
 
-/// What an item's picture can be of: the poster of the film it is, else its file.
-fn subjects(item: &Item) -> Vec<Subject<'_>> {
+/// What an item's picture can be of, the best first: the poster of the film it is, else its file.
+fn subjects<'a>(s: &'a App, item: &'a Item) -> Vec<Subject<'a>> {
     let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
-    poster.into_iter().chain(item.main_file().map(Subject::File)).collect()
+    let still = item.still.as_deref().map(|path| Subject::Film(path, Size::Still));
+    // A series looks like its first volume.
+    let first = s.library.children(item).next().and_then(Item::main_file);
+    poster.into_iter().chain(still).chain(item.main_file().or(first).map(Subject::File)).collect()
+}
+
+/// "3 episodes", "22 volumes".
+fn parts_of(item: &Item) -> Option<String> {
+    let word = if item.item_type == ItemType::Show { "episode" } else { "volume" };
+    let count = item.children.len();
+    (count > 0).then(|| format!("{count} {word}{}", if count == 1 { "" } else { "s" }))
 }
 
 fn picture(s: &App, item: &Item) -> Option<Image> {
-    s.art.as_ref()?.first(&subjects(item)).filter(|i| i.error().is_none())
+    s.art.as_ref()?.first(&subjects(s, item)).filter(|i| i.error().is_none())
+}
+
+/// An item's picture as large as its page shows it.
+fn large_picture(s: &App, item: &Item) -> Option<Image> {
+    let scene = item.still.as_deref().map(|path| Subject::Film(path, Size::Scene));
+    let subjects: Vec<Subject> = scene.into_iter().chain(subjects(s, item)).collect();
+    s.art.as_ref()?.first(&subjects).filter(|i| i.error().is_none())
 }
 
 /// An item's picture cropped to a box `ratio` times as wide as it's high, or its type's icon while
 /// it loads or when there is none. The caller sizes it.
-fn artwork(image: Option<Image>, item: &Item, ratio: f32, p: &Palette) -> El {
+fn artwork(s: &App, image: Option<Image>, item: &Item, ratio: f32, p: &Palette) -> El {
     let base = el().aspect_ratio(ratio).radius(4.0).fill(p.ui.alpha(0.45));
-    let base = if item.is_available() { base } else { base.opacity(0.4) };
+    let base = if s.library.is_available(item) { base } else { base.opacity(0.4) };
     match image {
         Some(image) => base.pixels_fit(image.pixels(), SurfaceFit::Fill),
-        None => base.center().child(icon(type_icon(item.item_type), 30.0).color(p.tx3)),
+        None => base.center().child(icon(type_icon(item.item_type), 30.0).key("placeholder").color(p.tx3)),
     }
 }
 
@@ -246,7 +262,7 @@ fn back_button(s: &App, p: &Palette) -> El {
     let to = match s.previous() {
         Some(Page::Home) => "Home".to_owned(),
         Some(Page::Settings) => "Settings".to_owned(),
-        Some(Page::Matches) => "Films to check".to_owned(),
+        Some(Page::Matches) => "To check".to_owned(),
         Some(Page::Shelf(shelf)) => shelf.title(),
         Some(Page::Item(id)) => s.library.item(*id).map_or("Back", Item::title).to_owned(),
         Some(Page::View) | None => s.view().name.clone(),

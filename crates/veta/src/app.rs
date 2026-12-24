@@ -4,6 +4,7 @@ mod editor;
 pub mod films;
 pub mod home;
 mod keys;
+pub mod series;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -159,6 +160,10 @@ pub struct App {
     /// the first is Home.
     history: Vec<Page>,
     pub home: home::Home,
+    /// What comes next in the series that's open.
+    pub next_part: Option<ItemId>,
+    /// Seasons that aren't folded or open as they would be, by their series.
+    toggled_seasons: Vec<(ItemId, usize)>,
     pub search: TextEdit,
     /// What the active view lists, and how many items each view has without a search.
     pub shown: Evaluated,
@@ -220,6 +225,8 @@ impl App {
             page: Page::View,
             history: Vec::new(),
             home: home::Home::new(),
+            next_part: None,
+            toggled_seasons: Vec::new(),
             search: TextEdit::new(""),
             shown: Evaluated::default(),
             counts: Vec::new(),
@@ -534,6 +541,7 @@ impl App {
             self.editor = None;
         }
         self.home.update(&self.library);
+        self.update_next();
         self.refresh();
     }
 
@@ -545,7 +553,7 @@ impl App {
     pub fn refresh(&mut self) {
         self.shown = evaluate(self.view(), self.library.catalog(), self.library.items(), &self.search.text);
         let types = &self.view().types;
-        self.is_wide = !types.is_empty() && !types.contains(&ItemType::Book) && !self.has_posters();
+        self.is_wide = !types.is_empty() && types.iter().all(|t| !t.is_read()) && !self.has_posters();
         self.fit_columns();
         self.lay_rows();
     }
@@ -684,6 +692,7 @@ impl App {
     pub fn show_item(&mut self, id: ItemId) {
         self.selected = Some(id);
         self.go_to(Page::Item(id));
+        self.update_next();
     }
 
     pub fn show_settings(&mut self) {
@@ -696,6 +705,7 @@ impl App {
         self.close_editor();
         self.films.finder = None;
         self.page = self.history.pop().unwrap_or(Page::View);
+        self.update_next();
         self.restore_scroll(tx);
     }
 
@@ -737,10 +747,20 @@ impl App {
     // Items
 
     /// Opens an item's file in the system's app for it.
+    /// A series opens what's next in it.
     pub fn open(&mut self, id: ItemId) {
+        let id = self.file_item(id);
         if let Some(path) = self.main_path(id) {
             self.open_file(id, &path);
         }
+    }
+
+    /// The item with the file to open: of a series, what's next in it, or its first when it's
+    /// finished.
+    fn file_item(&self, id: ItemId) -> ItemId {
+        let Some(series) = self.library.item(id).filter(|i| i.is_series()) else { return id };
+        let next = self.library.next_in(series).or_else(|| self.library.children(series).next());
+        next.map_or(id, |i| i.id)
     }
 
     /// Opens one of an item's files, and notes when.
@@ -757,7 +777,7 @@ impl App {
     }
 
     pub fn reveal(&mut self, id: ItemId) {
-        if let Some(path) = self.main_path(id) {
+        if let Some(path) = self.main_path(self.file_item(id)) {
             self.reveal_file(&path);
         }
     }

@@ -13,9 +13,9 @@ const CANDIDATES: usize = 5;
 /// How many forms of a title are searched for.
 const SEARCHES: usize = 4;
 
-/// Looks an item up. `Err` means TMDB couldn't be asked, not that there's nothing.
-pub fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
-    let by_imdb = || item.imdb.as_deref().map_or(Ok(None), |imdb| tmdb.by_imdb(imdb));
+/// Looks up which film something is.
+pub(super) fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
+    let by_imdb = || item.imdb.as_deref().map_or(Ok(None), |imdb| tmdb.by_imdb(imdb, item.kind));
     let known = match item.tmdb {
         Some(id) => Some(id),
         None => by_imdb()?,
@@ -48,16 +48,16 @@ pub fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
                 found.push((compare(item, &film, &titles), film));
             }
         }
-        if let Some(at) = sure(&found) {
+        if let Some(at) = sure(&found, Evidence::is_sure) {
             return Ok(Answer::Sure(Box::new(found.swap_remove(at).1)));
         }
     }
-    Ok(unsure(found))
+    Ok(unsure(found, Evidence::is_possible))
 }
 
 /// Ways to search for a film.
 #[derive(Clone, Copy, PartialEq)]
-enum Way {
+pub(super) enum Way {
     /// By title among a year's films.
     Year,
     AnyYear,
@@ -69,7 +69,7 @@ enum Way {
 
 /// How well one thing known about an item agrees with a film.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Says {
+pub(super) enum Says {
     No,
     /// Off by more than it should be, and less than would settle it.
     Doubtful,
@@ -85,7 +85,7 @@ impl Says {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Alike {
+pub(super) enum Alike {
     Different,
     /// One title holds the other, or they're nearly the same.
     Close,
@@ -96,11 +96,11 @@ enum Alike {
 
 /// Ordered by likelihood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Evidence {
-    title: Alike,
-    director: Says,
-    year: Says,
-    length: Says,
+pub(super) struct Evidence {
+    pub title: Alike,
+    pub director: Says,
+    pub year: Says,
+    pub length: Says,
 }
 
 impl Evidence {
@@ -148,21 +148,21 @@ impl Evidence {
 
 /// The one film it must be, if there is one. Of several that would do, it has to be better in
 /// some way and worse in none.
-fn sure(found: &[(Evidence, Film)]) -> Option<usize> {
-    let sure: Vec<usize> = (0..found.len()).filter(|&n| found[n].0.is_sure()).collect();
+pub(super) fn sure(found: &[(Evidence, Film)], is_sure: fn(Evidence) -> bool) -> Option<usize> {
+    let sure: Vec<usize> = (0..found.len()).filter(|&n| is_sure(found[n].0)).collect();
     let is_best = |&&n: &&usize| sure.iter().all(|&other| other == n || found[n].0.beats(found[other].0));
     sure.iter().find(is_best).copied()
 }
 
-fn unsure(mut found: Vec<(Evidence, Film)>) -> Answer {
+pub(super) fn unsure(mut found: Vec<(Evidence, Film)>, is_possible: fn(Evidence) -> bool) -> Answer {
     // Stable, so films as likely as each other stay in TMDB's order.
     found.sort_by_key(|(evidence, _)| std::cmp::Reverse(*evidence));
-    let possible: Vec<Film> = found.into_iter().filter(|(e, _)| e.is_possible()).map(|(_, film)| film).collect();
+    let possible: Vec<Film> = found.into_iter().filter(|(e, _)| is_possible(*e)).map(|(_, film)| film).collect();
     if possible.is_empty() { Answer::Nothing } else { Answer::Unsure(possible) }
 }
 
-fn compare(item: &Lookup, film: &Film, titles: &[String]) -> Evidence {
-    let year = match (item.year, film.year()) {
+pub(super) fn compare_years(item: Option<u32>, film: Option<u32>) -> Says {
+    match (item, film) {
         (Some(a), Some(b)) => match a.abs_diff(b) {
             0 => Says::Yes,
             // Festivals and countries differ by a year.
@@ -171,7 +171,11 @@ fn compare(item: &Lookup, film: &Film, titles: &[String]) -> Evidence {
             _ => Says::No,
         },
         _ => Says::Nothing,
-    };
+    }
+}
+
+fn compare(item: &Lookup, film: &Film, titles: &[String]) -> Evidence {
+    let year = compare_years(item.year, film.year());
     let length = match film.minutes.map(f64::from) {
         Some(film) if !item.lengths.is_empty() => {
             let off = item.lengths.iter().map(|l| (l - film).abs()).fold(f64::INFINITY, f64::min);
@@ -198,7 +202,7 @@ fn compare(item: &Lookup, film: &Film, titles: &[String]) -> Evidence {
 
 /// `directors` are the film's that the item names too, whose names aren't part of its title:
 /// "Larry-Jordan Undertow".
-fn compare_titles(item: &str, film: &[String], directors: &[&str]) -> Alike {
+pub(super) fn compare_titles(item: &str, film: &[String], directors: &[&str]) -> Alike {
     let theirs: Vec<String> = film.iter().map(|t| key(t)).filter(|k| !k.is_empty()).collect();
     let mut ours: Vec<(String, bool)> = item_titles(item).into_iter().map(|t| (key(&t.text), t.is_whole)).collect();
     let whole = ours[0].0.clone();
@@ -248,7 +252,7 @@ impl Lookup {
     }
 
     /// The hits to look at closely, the likeliest first, leaving out the ones in `seen`.
-    fn likeliest(&self, hits: Vec<Hit>, way: Way, seen: &mut Vec<u64>) -> Vec<u64> {
+    pub(super) fn likeliest(&self, hits: Vec<Hit>, way: Way, seen: &mut Vec<u64>) -> Vec<u64> {
         let titles = item_titles(&self.title);
         let mut ranked: Vec<(bool, Alike, u64)> = Vec::new();
         for hit in hits {
@@ -397,15 +401,15 @@ fn plain(c: char) -> char {
     if c.is_ascii() { c } else { PAIRS.iter().find(|(from, _)| from.contains(c)).map_or(c, |(_, to)| *to) }
 }
 
-struct Title {
-    text: String,
+pub(super) struct Title {
+    pub text: String,
     /// Not one side of a dash or comma, where the other can be the title and this someone's name.
     is_whole: bool,
 }
 
 /// The titles in what a file calls itself, the whole of it first: "A AKA B", "A (B)", "A / B",
 /// "Someone - A", and a title in two scripts.
-fn item_titles(whole: &str) -> Vec<Title> {
+pub(super) fn item_titles(whole: &str) -> Vec<Title> {
     let mut out: Vec<Title> = vec![Title { text: whole.to_owned(), is_whole: true }];
     let mut add = |t: &str, is_whole: bool| {
         let t = t.trim_matches(|c: char| c.is_whitespace() || "-–/|,\"＂“”".contains(c));
@@ -472,6 +476,7 @@ mod tests {
     use super::super::{Credit, Role};
     use super::*;
     use crate::item::ItemId;
+    use crate::property::ItemType;
 
     fn film(id: u64, title: &str, year: u32, minutes: u32, director: &str) -> Film {
         let credit = Credit { person: 1, name: director.into(), role: Role::Director, character: None };
@@ -489,6 +494,8 @@ mod tests {
     fn item(title: &str, year: Option<u32>, lengths: &[f64]) -> Lookup {
         Lookup {
             item: ItemId::new(),
+            kind: ItemType::Movie,
+            episodes: vec![],
             title: title.into(),
             year,
             lengths: lengths.to_vec(),
@@ -502,9 +509,9 @@ mod tests {
     fn answer(item: &Lookup, films: &[Film]) -> Answer {
         let found = films.iter().map(|f| (compare(item, f, std::slice::from_ref(&f.title)), f.clone()));
         let mut found: Vec<_> = found.collect();
-        match super::sure(&found) {
+        match super::sure(&found, Evidence::is_sure) {
             Some(at) => Answer::Sure(Box::new(found.swap_remove(at).1)),
-            None => unsure(found),
+            None => unsure(found, Evidence::is_possible),
         }
     }
 

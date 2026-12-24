@@ -19,6 +19,7 @@ const QUALITY: u8 = 85;
 pub fn read(path: &Path, format: Format) -> Result<Option<Vec<u8>>, Failure> {
     match format {
         Format::Epub => cover(path),
+        Format::Comic => Ok(super::comic::cover(path)?.and_then(|page| shrink(&page))),
         Format::Video => still(path),
     }
 }

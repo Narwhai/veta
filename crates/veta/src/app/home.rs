@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use rune::{Live, Tx};
-use veta_core::Library;
 use veta_core::item::Item;
 use veta_core::property::{ItemType, PropertyId, id};
 use veta_core::query::{Condition, Node, Operator, View};
 use veta_core::value::{PartialDate, Value, text_key};
+use veta_core::{Library, has_status};
 
 use super::{App, Page};
 
@@ -100,7 +100,7 @@ pub struct Home {
     /// The others, the last first.
     pub opened: Vec<usize>,
     pub added: Vec<usize>,
-    /// Films or books nobody has started, shuffled.
+    /// Films, shows, books or comics nobody has started, shuffled.
     pub picks: Vec<usize>,
     /// The kinds there's something to pick from.
     pub pickable: Vec<ItemType>,
@@ -140,11 +140,16 @@ impl Home {
     }
 
     pub(super) fn update(&mut self, library: &Library) {
+        // Episodes and volumes are their series'.
         let items = library.items();
         /// The items for which `rank` has a value, the highest first.
         fn ranked<T: Ord>(items: &[Item], rank: impl Fn(&Item) -> Option<T>) -> Vec<usize> {
-            let mut found: Vec<(T, usize)> =
-                items.iter().enumerate().filter_map(|(n, i)| Some((rank(i)?, n))).collect();
+            let mut found: Vec<(T, usize)> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.parent.is_none())
+                .filter_map(|(n, i)| Some((rank(i)?, n)))
+                .collect();
             found.sort_by(|(a, _), (b, _)| b.cmp(a));
             found.into_iter().map(|(_, n)| n).take(IN_A_ROW).collect()
         }
@@ -155,9 +160,9 @@ impl Home {
 
         let is_new = |i: &Item| {
             let status = i.value(id::STATUS);
-            (status.is_none() || has_status(i, PLANNED)) && i.opened.is_none() && i.is_available()
+            (status.is_none() || has_status(i, PLANNED)) && i.opened.is_none() && library.is_available(i)
         };
-        self.pickable = [ItemType::Movie, ItemType::Book]
+        self.pickable = [ItemType::Movie, ItemType::Show, ItemType::Book, ItemType::Comic]
             .into_iter()
             .filter(|t| items.iter().any(|i| i.item_type == *t && is_new(i)))
             .collect();
@@ -182,10 +187,6 @@ const PLANNED: &str = "Planned";
 pub const IN_PROGRESS: &str = "In progress";
 pub const FINISHED: &str = "Finished";
 
-pub fn has_status(item: &Item, status: &str) -> bool {
-    item.value(id::STATUS).texts().iter().any(|s| text_key(s) == text_key(status))
-}
-
 fn decade(item: &Item) -> Option<u32> {
     match item.value(id::YEAR) {
         Value::Number(year) if *year >= 1.0 => Some(*year as u32 / 10 * 10),
@@ -196,7 +197,7 @@ fn decade(item: &Item) -> Option<u32> {
 /// Every value of a property, by how many items have it.
 fn counted(items: &[Item], property: &str) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, (&str, usize)> = HashMap::new();
-    for value in items.iter().flat_map(|i| i.value(property).texts()) {
+    for value in items.iter().filter(|i| i.parent.is_none()).flat_map(|i| i.value(property).texts()) {
         counts.entry(text_key(value)).or_insert((value, 0)).1 += 1;
     }
     let mut counts: Vec<(String, usize)> = counts.into_values().map(|(v, n)| (v.to_owned(), n)).collect();
@@ -207,12 +208,13 @@ fn counted(items: &[Item], property: &str) -> Vec<(String, usize)> {
 fn totals(items: &[Item]) -> Vec<(&'static str, String)> {
     let of = |t: ItemType| items.iter().filter(|i| i.item_type == t).count();
     let seconds: f64 = items.iter().filter_map(|i| i.main_file()?.seconds).sum();
-    let finished = items.iter().filter(|i| has_status(i, FINISHED)).count();
+    let finished = items.iter().filter(|i| i.parent.is_none() && has_status(i, FINISHED)).count();
     let figures = [
         ("Movies", of(ItemType::Movie)),
-        ("Episodes", of(ItemType::Episode)),
+        ("Shows", of(ItemType::Show)),
         ("Videos", of(ItemType::Video)),
         ("Books", of(ItemType::Book)),
+        ("Comics", of(ItemType::Comic)),
         ("Hours to watch", (seconds / 3600.0).round() as usize),
         ("Directors", counted(items, id::DIRECTOR).len()),
         ("Authors", counted(items, id::AUTHOR).len()),
@@ -227,7 +229,7 @@ fn tops(items: &[Item]) -> Vec<Top> {
         Top { title, entries: entries.map(|(v, n)| (Shelf::Value(property.into(), v), n)).collect() }
     };
     let mut decades: HashMap<u32, usize> = HashMap::new();
-    items.iter().filter_map(decade).for_each(|d| *decades.entry(d).or_default() += 1);
+    items.iter().filter(|i| i.parent.is_none()).filter_map(decade).for_each(|d| *decades.entry(d).or_default() += 1);
     let mut decades: Vec<(u32, usize)> = decades.into_iter().collect();
     decades.sort_by_key(|(d, _)| Reverse(*d));
     let decades = decades.into_iter().take(LISTED).map(|(d, n)| (Shelf::Decade(d), n)).collect();
@@ -275,7 +277,8 @@ impl App {
     /// What's on a shelf, the oldest first.
     pub fn on_shelf(&self, shelf: &Shelf) -> Vec<usize> {
         let items = self.library.items();
-        let mut found: Vec<usize> = (0..items.len()).filter(|&n| shelf.holds(&items[n])).collect();
+        let mut found: Vec<usize> =
+            (0..items.len()).filter(|&n| items[n].parent.is_none() && shelf.holds(&items[n])).collect();
         let from = |i: &Item| match (i.value(id::RELEASED), i.value(id::PUBLISHED), i.value(id::YEAR)) {
             (Value::Date(day), ..) | (_, Value::Date(day), _) => Some(day.start()),
             (.., Value::Number(year)) => PartialDate::parse(&(*year as u32).to_string()).map(PartialDate::start),
@@ -291,15 +294,5 @@ impl App {
         let mut view = shelf.view();
         view.name = self.free_name(&view.name);
         self.add_view(view, tx);
-    }
-
-    /// Sets how far along something is, or clears it.
-    pub fn set_status(&mut self, item: veta_core::item::ItemId, status: Option<&str>) {
-        let values: Vec<String> = status.map(str::to_owned).into_iter().collect();
-        self.keep(|l| match values.is_empty() {
-            true => l.reset(item, &id::STATUS.into()),
-            false => l.set(item, &id::STATUS.into(), &values),
-        });
-        self.library_changed();
     }
 }

@@ -47,6 +47,7 @@ impl Library {
     /// else gets its own.
     pub fn apply(&mut self, found: Found) -> Result<Report> {
         self.keep_readings(&found)?;
+        let kinds = self.kinds()?;
         let mut report = Report { problems: found.problems, ..Report::default() };
         let mut files = Files::read(self)?;
         let now = unix_now();
@@ -143,6 +144,8 @@ impl Library {
         }
         tx.commit()?;
         self.reload()?;
+        self.gather()?;
+        self.welcome_kinds(&kinds)?;
         Ok(report)
     }
 

@@ -3,7 +3,7 @@
 
 use rune::{GrowthSpec, ScrollPos, ScrollSpec};
 
-use super::content::card;
+use super::content::{Look, card};
 use super::*;
 use crate::app::home::{Shelf, Strip, Top};
 
@@ -47,6 +47,10 @@ pub fn page(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
     )
 }
 
+fn look(width: f32, under: Option<String>) -> Look {
+    Look { width, ratio: PORTRAIT, is_listed: false, under }
+}
+
 fn heading(title: &str, p: &Palette) -> El {
     text(title.to_owned()).font(HEADING).color(p.tx)
 }
@@ -61,7 +65,10 @@ fn cards(s: &App, strip: Strip, inner: f32, p: &Palette) -> Option<El> {
     let at = s.home.strips[strip as usize].clone();
     let cards = items.iter().map(|&n| {
         let item = &s.library.items()[n];
-        card(s, format!("{key}-{}", item.id), item, CARD_W, PORTRAIT, false, p)
+        // Where someone is in a series says more here than who made it.
+        let next = s.library.next_in(item).filter(|_| strip == Strip::Continued);
+        let next = next.and_then(|i| i.label()).map(|label| format!("Next: {label}"));
+        card(s, format!("{key}-{}", item.id), item, look(CARD_W, next), p)
     });
     let is_longer = items.len() as f32 * (CARD_W + CARD_GAP) - CARD_GAP > inner;
     let arrow = |forward: bool| {
@@ -87,7 +94,12 @@ fn picks(s: &App, inner: f32, p: &Palette) -> Option<El> {
     if s.home.pickable.is_empty() {
         return None;
     }
-    let label = |t: ItemType| if t == ItemType::Book { "Books" } else { "Movies" };
+    let label = |t: ItemType| match t {
+        ItemType::Book => "Books",
+        ItemType::Show => "Shows",
+        ItemType::Comic => "Comics",
+        _ => "Movies",
+    };
     let options: Vec<_> = s.home.pickable.iter().map(|&t| (t.code(), label(t), None)).collect();
     let choose = (options.len() > 1).then(|| {
         segments("pick", &options, s.home.pick.code(), p, |s: &mut App, code| {
@@ -109,7 +121,7 @@ fn picks(s: &App, inner: f32, p: &Palette) -> Option<El> {
     let width = (inner - CARD_GAP * (fit - 1) as f32) / fit as f32;
     let cards = s.home.picks.iter().take(fit).map(|&n| {
         let item = &s.library.items()[n];
-        card(s, format!("pick-{}", item.id), item, width, PORTRAIT, false, p)
+        card(s, format!("pick-{}", item.id), item, look(width, None), p)
     });
     let cards = row().key("picks").w_full().gap(CARD_GAP).items_start().children(cards);
     Some(col().key("picks-section").w_full().gap(10.0).child(head).child(cards))
@@ -219,7 +231,7 @@ pub fn shelf_page(s: &App, shelf: &Shelf, p: &Palette, cx: &mut Cx<App>) -> El {
                 let cards = line
                     .iter()
                     .filter_map(|&n| s.library.items().get(n))
-                    .map(|item| card(s, format!("shelf-{}", item.id), item, width, PORTRAIT, false, &p));
+                    .map(|item| card(s, format!("shelf-{}", item.id), item, look(width, None), &p));
                 row()
                     .key(format!("shelf-row{n}"))
                     .w_full()

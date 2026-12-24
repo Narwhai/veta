@@ -1,10 +1,11 @@
-//! What online sources say about things in the library. Only films so far, from TMDB.
+//! What online sources say about things in the library: films and shows, from TMDB.
 //!
 //! Looking something up sends its title, director, year and IMDb ID, so nothing here runs unless the app was told it
 //! may. TMDB's terms let what it says be kept for six months, so it's fetched again before then
 //! and thrown away after; see [`KEEP`].
 
 mod matching;
+mod shows;
 mod tmdb;
 
 use std::sync::{Arc, Mutex};
@@ -12,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::item::{ItemId, Metadata};
-use crate::property::id;
+use crate::property::{ItemType, id};
 
-pub use matching::look_up;
+pub use shows::{Aired, Place, Season};
 pub use tmdb::{Size, Tmdb, Trouble};
 
 const DAY: i64 = 86_400;
@@ -22,6 +23,8 @@ const DAY: i64 = 86_400;
 pub const KEEP: i64 = 180 * DAY;
 /// When it's fetched again, which leaves a month to be online in.
 pub(crate) const REFRESH: i64 = 150 * DAY;
+/// When a show is fetched again that has less than someone's own files do.
+pub(crate) const BEHIND: i64 = 7 * DAY;
 /// How long until something that wasn't found is looked for again: people add films every day.
 pub(crate) const RETRY: i64 = 30 * DAY;
 
@@ -50,10 +53,13 @@ impl Titles {
     }
 }
 
-/// A film, as TMDB describes it.
+/// A film or a show, as TMDB describes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Film {
+    /// Films and shows are numbered apart.
     pub id: u64,
+    #[serde(default)]
+    pub is_show: bool,
     pub title: String,
     /// In its own language.
     pub original_title: String,
@@ -72,6 +78,9 @@ pub struct Film {
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub credits: Vec<Credit>,
+    /// A show's, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seasons: Vec<Season>,
 }
 
 /// Someone's part in a film. The number is theirs across TMDB, so it tells namesakes apart.
@@ -88,6 +97,8 @@ pub struct Credit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// Of a show.
+    Creator,
     Director,
     Writer,
     Cinematographer,
@@ -116,7 +127,8 @@ impl Film {
 
     /// Its web page.
     pub fn url(&self) -> String {
-        format!("https://www.themoviedb.org/movie/{}", self.id)
+        let kind = if self.is_show { "tv" } else { "movie" };
+        format!("https://www.themoviedb.org/{kind}/{}", self.id)
     }
 
     /// The title it goes by.
@@ -145,7 +157,12 @@ impl Film {
             set(id::ENGLISH_TITLE, vec![self.title.clone()]);
             set(id::ORIGINAL_TITLE, vec![self.original_title.clone()]);
         }
-        set(id::DIRECTOR, people(Role::Director));
+        set(id::CREATOR, people(Role::Creator));
+        // A show can have dozens, for an episode or two each. A few made it together.
+        let directors = people(Role::Director);
+        if !self.is_show || directors.len() <= 3 {
+            set(id::DIRECTOR, directors);
+        }
         set(id::WRITER, people(Role::Writer));
         set(id::CINEMATOGRAPHER, people(Role::Cinematographer));
         set(id::COMPOSER, people(Role::Composer));
@@ -208,9 +225,12 @@ impl Match {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lookup {
     pub item: ItemId,
+    /// A movie or a show.
+    pub kind: ItemType,
     pub title: String,
     pub year: Option<u32>,
-    /// How long it could be, in minutes: each file on its own, and all of them as its parts.
+    /// How long it could be, in minutes: each file on its own, and all of them as its parts. A
+    /// show's are its episodes', in their order.
     pub lengths: Vec<f64>,
     pub directors: Vec<String>,
     /// Its files' names and the folders they're in, which often say who made it.
@@ -218,6 +238,8 @@ pub struct Lookup {
     pub imdb: Option<String>,
     /// The film it is, when that's known and only needs fetching.
     pub tmdb: Option<u64>,
+    /// A show's episodes that are here.
+    pub episodes: Vec<Place>,
 }
 
 impl Lookup {
@@ -229,6 +251,11 @@ impl Lookup {
         // Better matching finds more, so that's a new question too.
         [matching::VERSION.to_string(), self.title.clone(), year, self.directors.join(","), imdb, tmdb].join("|")
     }
+}
+
+/// Looks an item up. `Err` means TMDB couldn't be asked, not that there's nothing.
+pub fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
+    if item.kind == ItemType::Show { shows::look_up(tmdb, item) } else { matching::look_up(tmdb, item) }
 }
 
 /// How many items are looked up at once. TMDB answers in a tenth of a second or so, and
@@ -317,6 +344,8 @@ mod tests {
     fn one_that_fails_is_left_out_and_a_bad_key_stops_the_rest() {
         let item = |id| Lookup {
             item: ItemId::new(),
+            kind: ItemType::Movie,
+            episodes: vec![],
             title: format!("Film {id}"),
             year: None,
             lengths: vec![],

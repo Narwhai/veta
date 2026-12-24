@@ -1891,6 +1891,7 @@ dependencies = [
  "blake3",
  "chrono",
  "image",
+ "quick-xml",
  "rbook",
  "rusqlite",
  "serde",

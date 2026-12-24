@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::item::Source;
-use crate::online::{Answer, Credit, Film, Lookup, Match, Role, Titles};
+use crate::online::{Aired, Answer, Credit, Film, Lookup, Match, Role, Season, Titles};
 use crate::property::id;
 use crate::query::{Condition, Node, Operator, evaluate};
 use crate::value::Value;
@@ -398,7 +398,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&library), ["One", "Two"]);
     let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
-    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-4")).expect("a copy");
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-5")).expect("a copy");
     let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
 
@@ -559,6 +559,154 @@ fn openings_are_kept_and_can_be_forgotten() {
     library.forget_openings(mahjong).unwrap();
     assert_eq!(opened(&library, mahjong), None);
     assert!(library.item(mahjong).unwrap().value(id::OPENED).is_none());
+}
+
+/// A CBZ of blank pages.
+fn comic(place: &Place, path: &str, pages: usize) {
+    let full = place.path(path);
+    fs::create_dir_all(full.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(&full).unwrap());
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(20, 30).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+    for n in 0..pages {
+        // Text comes in too, so no two files are the same.
+        zip.start_file(format!("{path}/{n:03}.png"), zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(picture.get_ref()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn find<'a>(library: &'a Library, title: &str) -> &'a Item {
+    library.items().iter().find(|i| i.title() == title).unwrap_or_else(|| panic!("no {title} in {:?}", titles(library)))
+}
+
+fn children(library: &Library, series: &str) -> Vec<String> {
+    library.children(find(library, series)).map(|i| i.title().to_owned()).collect()
+}
+
+#[test]
+fn volumes_are_gathered_into_their_series() {
+    let place = Place::new();
+    for (n, pages) in [(10, 3), (1, 2), (2, 4)] {
+        comic(&place, &format!("books/20th Century Boys/20th Century Boys, v{n:02} (2000) [X].cbz"), pages);
+    }
+    comic(&place, "books/21st Century Boys v01, (2007) [X].cbz", 1);
+    comic(&place, "books/Blankets (2003).cbz", 5);
+    let mut library = place.library();
+    let series = find(&library, "20th Century Boys");
+    let volumes = ["20th Century Boys vol. 1", "20th Century Boys vol. 2", "20th Century Boys vol. 10"];
+    assert_eq!(children(&library, "20th Century Boys"), volumes, "in number order");
+    assert_eq!((series.item_type, series.value(id::PARTS)), (ItemType::Comic, &Value::Number(3.0)));
+    assert_eq!((series.value(id::PAGES), series.value(id::YEAR)), (&Value::Number(9.0), &Value::Number(2000.0)));
+    assert!(series.files.is_empty() && library.is_available(series));
+    assert!(!find(&library, "Blankets").is_series(), "it's whole by itself");
+    let art = library.artwork().unwrap();
+    assert!(art.get(find(&library, volumes[0]).main_file().unwrap()).unwrap().is_some());
+
+    // Only the series are listed, unless volumes are asked for. Its first comics made a view.
+    let listed = |l: &Library, view: &View| {
+        let found = evaluate(view, l.catalog(), l.items(), "");
+        found.order.iter().map(|&n| l.items()[n].title().to_owned()).collect::<Vec<_>>()
+    };
+    let everything = ["20th Century Boys", "21st Century Boys", "Blankets"];
+    assert_eq!(listed(&library, &View::new("All", [])), everything);
+    assert_eq!(listed(&library, &View::new("Volumes", [ItemType::Volume])).len(), 4);
+    let views: Vec<&str> = library.views().iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(views, ["Everything", "Books", "Movies", "Comics"]);
+    assert_eq!(listed(&library, &library.views()[3]), everything);
+
+    // It's one of its own: what's typed on it stays, and another volume finds it by either name.
+    let id = series.id;
+    library.set(id, &id::TITLE.into(), &["20-seiki Shōnen".into()]).unwrap();
+    library.set(id, &id::RATING.into(), &["9".into()]).unwrap();
+    comic(&place, "books/20th Century Boys, v03 (2000) [X].cbz", 6);
+    scan(&mut library);
+    drop(library);
+    let library = place.open();
+    let series = library.item(id).unwrap();
+    assert_eq!((series.title(), series.value(id::RATING)), ("20-seiki Shōnen", &Value::Number(9.0)));
+    assert_eq!(series.children.len(), 4);
+    assert_eq!(library.item(series.children[2]).unwrap().value(id::SERIES), &text("20-seiki Shōnen"));
+    assert_eq!(library.views().len(), 4, "a view is only made for the first");
+}
+
+#[test]
+fn a_volume_goes_to_the_series_someone_gives_it() {
+    let place = Place::new();
+    comic(&place, "books/Monster v01.cbz", 1);
+    comic(&place, "books/Monster v02.cbz", 2);
+    comic(&place, "books/Pluto v01.cbz", 3);
+    let mut library = place.library();
+    let stray = find(&library, "Monster vol. 2").id;
+    library.set(stray, &id::SERIES.into(), &["pluto".into()]).unwrap();
+    assert_eq!(children(&library, "Pluto"), ["Pluto vol. 1", "Monster vol. 2"]);
+    assert_eq!(children(&library, "Monster"), ["Monster vol. 1"]);
+    library.reset(stray, &id::SERIES.into()).unwrap();
+    assert_eq!(children(&library, "Monster").len(), 2);
+    let (pluto, monster) = (find(&library, "Pluto").id, find(&library, "Monster").id);
+    library.merge(monster, pluto).unwrap();
+    assert_eq!(children(&library, "Monster").len(), 3);
+    library.set_type(stray, ItemType::Book).unwrap();
+    assert!(library.item(stray).unwrap().parent.is_none());
+}
+
+#[test]
+fn a_series_is_as_far_along_as_its_parts() {
+    let place = Place::new();
+    (1..=4).for_each(|n| comic(&place, &format!("books/Monster v0{n}.cbz"), n));
+    let mut library = place.library();
+    let ids: Vec<ItemId> = library.children(find(&library, "Monster")).map(|i| i.id).collect();
+    let status = |l: &Library| find(l, "Monster").value(id::STATUS).clone();
+    let next = |l: &Library| l.next_in(find(l, "Monster")).map(|i| i.id);
+    assert_eq!((status(&library), next(&library)), (Value::None, Some(ids[0])));
+    library.set_all(&ids[1..2], &id::STATUS.into(), &["Finished".into()]).unwrap();
+    assert_eq!((status(&library), next(&library)), (text("In progress"), Some(ids[2])), "on from the last one");
+    library.set_all(&ids[2..4], &id::STATUS.into(), &["finished".into()]).unwrap();
+    assert_eq!(next(&library), Some(ids[0]), "what was skipped");
+    library.mark_opened(ids[0]).unwrap();
+    library.set_all(&ids[..1], &id::STATUS.into(), &["Finished".into()]).unwrap();
+    let series = find(&library, "Monster");
+    assert_eq!((status(&library), next(&library)), (text("Finished"), None));
+    assert_eq!((series.value(id::PARTS_FINISHED), series.opened.is_some()), (&Value::Number(4.0), true));
+    library.set_all(&ids, &id::STATUS.into(), &[]).unwrap();
+    assert_eq!(status(&library), Value::None);
+}
+
+#[test]
+fn a_matched_show_names_its_episodes() {
+    let place = Place::new();
+    fs::create_dir_all(place.path("books")).unwrap();
+    for n in ["S01E02", "S01E01", "S02E01"] {
+        fs::write(place.path(&format!("books/Blossoms.Shanghai.{n}.1080p.mkv")), n).unwrap();
+    }
+    let mut library = place.library();
+    let show = lookup(&library, "Blossoms Shanghai");
+    assert_eq!((show.kind, show.episodes.clone()), (ItemType::Show, vec![(Some(1), 1), (Some(1), 2), (Some(2), 1)]));
+    let aired = |n: u32, title: &str| Aired {
+        number: n,
+        title: title.into(),
+        still: Some(format!("/{n}.jpg")),
+        ..Aired::default()
+    };
+    let season = |number, episodes| Season { number, count: 2, episodes };
+    let mut found = film(7, "Blossoms Shanghai", "Nobody");
+    (found.is_show, found.original_title) = (true, "繁花".into());
+    found.seasons = vec![season(1, Some(vec![aired(1, "Episode 1"), aired(2, "The Hotel")])), season(2, None)];
+    library.answer(&[(show.clone(), Answer::Sure(Box::new(found.clone())))]).unwrap();
+    assert_eq!(
+        children(&library, "Blossoms Shanghai"),
+        ["Blossoms Shanghai S01E01", "The Hotel", "Blossoms Shanghai S02E01"]
+    );
+    let hotel = find(&library, "The Hotel");
+    assert_eq!((hotel.still.as_deref(), hotel.source(id::TITLE)), (Some("/2.jpg"), Some(Source::Online)));
+    assert!(find(&library, "Blossoms Shanghai").film().is_some_and(|f| f.is_show));
+    assert_eq!(lookup(&library, "Blossoms Shanghai").tmdb, Some(7), "its second season hasn't been fetched");
+    found.seasons[1].episodes = Some(vec![aired(1, "Back")]);
+    library.answer(&[(Lookup { tmdb: Some(7), ..show.clone() }, Answer::Sure(Box::new(found)))]).unwrap();
+    assert!(library.due().unwrap().is_empty());
+    assert!(library.choose(show.item, &film(8, "A Film", "Someone")).is_err());
+    library.set_titles(Titles::Original).unwrap();
+    assert_eq!(children(&library, "繁花").len(), 3);
 }
 
 #[test]

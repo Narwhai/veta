@@ -73,7 +73,7 @@ impl std::fmt::Display for ViewId {
 pub struct View {
     pub id: ViewId,
     pub name: String,
-    /// What it lists. Empty means every type.
+    /// What it lists. Empty means every type, with series as one instead of all that's in them.
     #[serde(default)]
     pub types: Vec<ItemType>,
     #[serde(default)]
@@ -102,6 +102,9 @@ impl View {
         let columns = match types[..] {
             [ItemType::Book] => vec![id::AUTHOR, id::YEAR, id::PUBLISHER],
             [ItemType::Episode] => vec![id::SERIES, id::SEASON, id::EPISODE],
+            [ItemType::Show] => vec![id::YEAR, id::PARTS, id::PARTS_FINISHED],
+            [ItemType::Comic] => vec![id::AUTHOR, id::PARTS, id::PARTS_FINISHED],
+            [ItemType::Volume] => vec![id::SERIES, id::SERIES_NUMBER, id::PAGES],
             [ItemType::Movie | ItemType::Video] => vec![id::YEAR, id::DURATION, id::RESOLUTION],
             _ => vec![id::TYPE, id::YEAR, id::ADDED],
         };
@@ -158,7 +161,8 @@ pub fn evaluate(view: &View, catalog: &Catalog, items: &[Item], search: &str) ->
     let mut order: Vec<usize> = (0..items.len())
         .filter(|&i| {
             let item = &items[i];
-            (view.types.is_empty() || view.types.contains(&item.item_type))
+            // What's in a series is only listed where it's asked for by type.
+            (if view.types.is_empty() { item.parent.is_none() } else { view.types.contains(&item.item_type) })
                 && view.filter.matches(catalog, item)
                 && item.matches(catalog, &view.columns, &words)
         })
