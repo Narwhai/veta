@@ -6,11 +6,13 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use veta_core::Library;
 use veta_core::item::Item;
 use veta_core::online::{Answer, Credit, Film, Match, Role};
+use veta_core::property::ItemType;
 use veta_core::query::{Direction, Node, Operator};
 use veta_core::value::Value;
 
 use crate::app::films::{connect_for_show, connect_to};
-use crate::app::{App, Cell, Page, on_key, poll};
+use crate::app::home::{Shelf, Strip};
+use crate::app::{App, Cell, Page, Tab, on_key, poll};
 use crate::prefs::Prefs;
 use crate::view::view;
 
@@ -31,11 +33,15 @@ impl Drop for Window {
 impl Window {
     /// The files hold nothing readable, so everything comes from their names.
     fn open() -> Window {
+        Window::over(&["Dune.epub", "Solenoid.epub", "Alien (Ridley Scott, 1979).mkv", "Stalker (1980).mkv"])
+    }
+
+    fn over(files: &[&str]) -> Window {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("veta-window-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["Dune.epub", "Solenoid.epub", "Alien (Ridley Scott, 1979).mkv", "Stalker (1980).mkv"] {
+        for name in files {
             std::fs::write(dir.join(name), name).unwrap();
         }
         let mut library = Library::in_memory().unwrap();
@@ -406,7 +412,7 @@ fn films_are_offered_once_and_only_looked_up_when_accepted() {
     let mut w = Window::open();
     w.click("films-accept");
     // Tests are built without a key, so it asks for one.
-    assert_eq!((w.app().page, w.app().prefs.films), (Page::Settings, Some(true)));
+    assert_eq!((&w.app().page, w.app().prefs.films), (&Page::Settings, Some(true)));
     assert!(!w.app().can_look_up());
     w.type_text("abc123");
     w.key(Key::Enter);
@@ -466,6 +472,101 @@ fn a_wrong_film_is_put_right_from_its_page() {
     w.click("film-find");
     w.click(&format!("film-again-{id}"));
     assert_eq!(w.item("Alien").matched, Match::Unknown);
+}
+
+#[test]
+fn home_and_the_library_are_tabs_that_remember_where_they_were() {
+    let mut w = Window::open();
+    assert!(w.has("sidebar") && w.app().tab() == Some(Tab::Library));
+    w.click("home-tab");
+    assert_eq!((&w.app().page, w.app().prefs.tab), (&Page::Home, Tab::Home));
+    assert!(!w.has("sidebar") && w.has("strip-added") && !w.has("strip-opened"));
+
+    // A page opened from Home is Home's, and goes back there.
+    let dune = w.item("Dune").id;
+    w.click(&format!("strip-added-{dune}"));
+    assert_eq!(w.app().tab(), Some(Tab::Home));
+    assert!(!w.has("sidebar") && w.has("item-title"));
+    w.click("settings");
+    assert_eq!(w.app().tab(), None);
+    w.key(Key::Escape);
+    w.key(Key::Escape);
+    assert_eq!(w.app().page, Page::Home);
+    w.key(Key::Escape);
+    assert_eq!(w.app().page, Page::Home, "there's nothing before it");
+
+    w.key(Key::Text("/".into()));
+    assert_eq!(w.app().tab(), Some(Tab::Library), "searching is the library's");
+    assert!(w.app().search.focused);
+}
+
+#[test]
+fn homes_strips_scroll_and_come_back_as_they_were() {
+    let names: Vec<String> = (1..=30).map(|n| format!("Book {n:02}.epub")).collect();
+    let mut w = Window::over(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    w.click("home-tab");
+    assert_eq!(w.app().home.added.len(), 20);
+    let at = |w: &Window| w.app().home.strips[Strip::Added as usize].get()[0];
+    w.click("strip-added-back");
+    assert_eq!(at(&w), 0.0);
+    w.click("strip-added-forward");
+    w.settle();
+    let scrolled = at(&w);
+    assert!(scrolled > 300.0, "{scrolled}");
+    // One of those in the middle now.
+    let shown = w.app().home.added[8];
+    let id = w.app().library.items()[shown].id;
+    w.click(&format!("strip-added-{id}"));
+    assert!(matches!(w.app().page, Page::Item(_)));
+    w.click("back");
+    w.settle();
+    assert_eq!(at(&w), scrolled);
+}
+
+#[test]
+fn what_is_opened_and_started_shows_on_home() {
+    let mut w = Window::open();
+    let (alien, stalker) = (w.item("Alien").id, w.item("Stalker").id);
+    w.rt.update(|s, _| s.open(alien));
+    w.rt.update(|s, _| s.open(stalker));
+    w.rt.update(|s, _| s.set_status(stalker, Some("In progress")));
+    w.click("home-tab");
+    let titles = |w: &Window, items: &[usize]| -> Vec<String> {
+        items.iter().map(|&n| w.app().library.items()[n].title().to_owned()).collect()
+    };
+    let home = &w.app().home;
+    assert_eq!(titles(&w, &home.continued), ["Stalker"]);
+    assert_eq!(titles(&w, &home.opened), ["Alien"], "not what's in progress as well");
+    // Both films have been opened, so there are only books left to pick from.
+    assert_eq!(home.pickable, [ItemType::Book]);
+    assert_eq!(home.picks.len(), 2);
+    assert!(w.has("strip-continued") && w.has("strip-opened") && w.has("picks") && !w.has("pick"));
+
+    w.rt.update(|s, _| s.forget_openings(alien));
+    assert!(w.app().home.opened.is_empty());
+    w.rt.update(|s, _| s.set_status(stalker, None));
+    w.settle();
+    assert!(!w.has("strip-continued"));
+}
+
+#[test]
+fn homes_lists_lead_to_everything_they_count() {
+    let mut w = Window::open();
+    w.click("home-tab");
+    assert!(w.has("total-Movies") && w.has("total-Books") && !w.has("total-Episodes"));
+    w.click("top-directors-0");
+    assert_eq!(w.app().page, Page::Shelf(Shelf::Value("director".into(), "Ridley Scott".into())));
+    let alien = w.item("Alien").id;
+    assert!(w.has(&format!("shelf-{alien}")) && !w.has(&format!("shelf-{}", w.item("Dune").id)));
+    w.click(&format!("shelf-{alien}"));
+    w.click("back");
+    assert!(w.has("shelf-title"));
+    w.click("back");
+    w.click("top-decades-1");
+    assert_eq!(w.app().page, Page::Shelf(Shelf::Decade(1970)));
+    w.click("keep-shelf");
+    assert_eq!((w.app().tab(), w.app().view().name.as_str()), (Some(Tab::Library), "1970s"));
+    assert_eq!(w.titles(), ["Alien"]);
 }
 
 #[test]

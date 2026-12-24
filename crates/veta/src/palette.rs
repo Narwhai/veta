@@ -30,6 +30,8 @@ pub struct Palette {
     pub selected: Color,
     /// The track behind a segmented control's options, and their hover.
     pub track: Color,
+    /// The Home and Library tabs' icons.
+    pub tabs: [Color; 2],
 }
 
 /// `0xRRGGBB` in sRGB to Rune's linear colour.
@@ -64,6 +66,7 @@ impl Palette {
                 on_accent: rgb(0x0b0b0c),
                 selected: rgb(0x599b94),
                 track: rgb(0x2e3134),
+                tabs: [rgb(0xc7693c), rgb(0x3d85f3)],
             }
         } else {
             Palette {
@@ -81,6 +84,7 @@ impl Palette {
                 on_accent: Color::WHITE,
                 selected: rgb(0x2a6e67),
                 track: rgb(0xc0c4c9),
+                tabs: [rgb(0xa34918), rgb(0x155fca)],
             }
         }
     }
@@ -104,6 +108,7 @@ impl Palette {
                 on_accent: bg,
                 selected: rgb(0x98a71e),
                 track: rgb(0x424241),
+                tabs: [rgb(0x889601); 2],
             }
         } else {
             let bg = rgb(0xf7f3eb);
@@ -122,6 +127,7 @@ impl Palette {
                 on_accent: bg,
                 selected: rgb(0x515a06),
                 track: rgb(0xb5b5b3),
+                tabs: [rgb(0x5f6909); 2],
             }
         }
     }
@@ -149,6 +155,7 @@ impl Palette {
                 on_accent: bg,
                 selected,
                 track: rgb(0x747474),
+                tabs: [rgb(0x24c8b7), accent],
             }
         } else {
             let bg = rgb(0xfffaf6);
@@ -169,6 +176,7 @@ impl Palette {
                 on_accent: bg,
                 selected,
                 track: rgb(0x94918d),
+                tabs: [rgb(0x00786f), accent],
             }
         }
     }

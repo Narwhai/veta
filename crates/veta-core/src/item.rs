@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::online::{Film, Match, Titles};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
-use crate::value::{Value, natural, text_key};
+use crate::value::{PartialDate, Value, natural, text_key};
 
 /// Values as stored, by property. What reading a file or its name gives.
 pub type Metadata = BTreeMap<PropertyId, Vec<String>>;
@@ -75,6 +75,8 @@ pub struct Item {
     pub item_type: ItemType,
     /// When its first file was put there, in seconds since the Unix epoch.
     pub added: i64,
+    /// When it was last opened from here, in seconds since the Unix epoch.
+    pub opened: Option<i64>,
     pub files: Vec<File>,
     /// Which film it is, for a movie.
     pub matched: Match,
@@ -91,6 +93,7 @@ pub(crate) struct Parts {
     pub id: ItemId,
     pub item_type: ItemType,
     pub added: i64,
+    pub opened: Option<i64>,
     /// Each file with its own metadata and what its name says.
     pub files: Vec<(File, Metadata, Metadata)>,
     pub edits: Vec<(PropertyId, Vec<String>)>,
@@ -138,6 +141,7 @@ impl Item {
             id: parts.id,
             item_type: parts.item_type,
             added: parts.added,
+            opened: parts.opened,
             files,
             matched: parts.matched,
             edited,
@@ -222,7 +226,8 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     formats.dedup();
     let folder = files.first().and_then(|f| f.path.parent()?.to_str());
     set(id::TYPE, vec![parts.item_type.label().into()]);
-    set(id::ADDED, vec![crate::value::PartialDate::from_unix(parts.added).to_string()]);
+    set(id::ADDED, vec![PartialDate::local(parts.added).to_string()]);
+    set(id::OPENED, parts.opened.map(|at| PartialDate::local(at).to_string()).into_iter().collect());
     set(id::FORMAT, formats);
     set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());
     set(id::SIZE, vec![files.iter().map(|f| f.size).sum::<u64>().to_string()]);
@@ -253,6 +258,7 @@ pub(crate) mod tests {
             id: ItemId::new(),
             item_type,
             added: 0,
+            opened: None,
             files: vec![(file, meta, Metadata::new())],
             edits: vec![],
             matched: Match::Unknown,
@@ -278,6 +284,7 @@ pub(crate) mod tests {
             id: ItemId::new(),
             item_type: ItemType::Movie,
             added: 0,
+            opened: None,
             files: vec![
                 (file(1, Some(9)), meta(&[("title", "Gone"), ("resolution", "2160p")]), Metadata::new()),
                 (

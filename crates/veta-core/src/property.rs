@@ -149,6 +149,7 @@ pub mod id {
     pub const COUNTRY: &str = "country";
     pub const STUDIO: &str = "studio";
     pub const MATCH: &str = "match";
+    pub const OPENED: &str = "opened";
     pub const SEASON: &str = "season";
     pub const EPISODE: &str = "episode";
     pub const DURATION: &str = "duration";
@@ -168,7 +169,7 @@ fn builtins() -> Vec<Property> {
     const SCREEN: &[ItemType] = &[Movie, Episode, Video];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 42] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 43] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
         (id::ENGLISH_TITLE, "English title", Text, Builtin, &[Movie, Episode]),
         (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Movie, Episode]),
@@ -211,6 +212,7 @@ fn builtins() -> Vec<Property> {
         (id::FILES, "File count", Number, Computed, &[]),
         (id::FOLDER, "Folder", Text, Computed, &[]),
         (id::ADDED, "Date added", Date, Computed, &[]),
+        (id::OPENED, "Last opened", Date, Computed, &[]),
     ];
     table
         .into_iter()

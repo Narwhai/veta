@@ -257,6 +257,16 @@ impl PartialDate {
         Some(PartialDate { year, month, day })
     }
 
+    /// The day it is here `secs` after the Unix epoch.
+    pub fn local(secs: i64) -> PartialDate {
+        let at = chrono::DateTime::from_timestamp(secs, 0).map(|t| t.with_timezone(&chrono::Local));
+        // Out of range, where a few hours don't matter.
+        at.map_or_else(
+            || PartialDate::from_unix(secs),
+            |t| PartialDate::from_unix(t.naive_local().and_utc().timestamp()),
+        )
+    }
+
     /// The day (UTC) `secs` after the Unix epoch.
     pub fn from_unix(secs: i64) -> PartialDate {
         let (year, month, day) = civil_from_days(secs.div_euclid(DAY));
@@ -388,6 +398,8 @@ mod tests {
         assert_eq!(d("2020-12").end(), d("2021-01-01").start());
         assert_eq!(d("2024-02").end(), d("2024-03").start());
         assert_eq!(PartialDate::from_unix(1_700_000_000).to_string(), "2023-11-14");
+        // Noon in London is that day nearly everywhere.
+        assert_eq!(PartialDate::local(1_699_963_200).to_string(), "2023-11-14");
         assert_eq!(d("2023-11-14").start(), 1_699_920_000);
     }
 

@@ -19,7 +19,11 @@ FFmpeg (`ffprobe` and `ffmpeg`).
 cargo run --release -p veta
 ```
 
-- **Views** are in the sidebar. Each keeps its own types, filters, sorts, grouping and layout.
+- **Home** has what you're in the middle of, what you opened and added last, something to pick that
+  you haven't started, and what your library is made of. Press a director, genre, country or decade
+  for everything it has. *Continue* shows what's marked as in progress: right-click to mark
+  something.
+- **Views** are in the Library tab's sidebar. Each keeps its own types, filters, sorts, grouping and layout.
   Right-click one to rename, duplicate or delete it, and drag to reorder.
 - **An item's page** has its properties. Press a value to change it. An edited one can go back to
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
@@ -30,7 +34,7 @@ cargo run --release -p veta
   isn't sure about wait under *Films to check*. They go by their English or original titles, as you
   set.
 - **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
-  Ctrl+O opens the file, Escape goes back.
+  Ctrl+O opens the file, Escape goes back. Ctrl+1 and Ctrl+2 switch tabs.
 
 There's a command-line tool for the same library, too:
 

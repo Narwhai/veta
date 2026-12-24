@@ -3,7 +3,7 @@
 use rune::{Key, KeyEvent, Tx};
 use veta_core::item::ItemId;
 
-use super::{App, Page, Row};
+use super::{App, Page, Row, Tab};
 
 /// `AppSpec::on_key`: keys nothing focused took.
 pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -20,21 +20,27 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         match s.page {
             _ if s.editor.is_some() => s.editor = None,
             Page::View if !s.search.text.is_empty() => s.clear_search(),
-            Page::View => return false,
+            _ if s.is_at_root() => return false,
             _ => s.go_back(tx),
         }
         return true;
     }
-    if m.alt && ev.key == Key::Left && s.page != Page::View {
+    if m.alt && ev.key == Key::Left && !s.is_at_root() {
         s.go_back(tx);
         return true;
     }
     if ev.is_command('f') || (ev.key == Key::Text("/".into()) && !m.cmd && !m.ctrl && !m.alt) {
         if s.page != Page::View {
-            s.go_back(tx);
+            s.show_tab(Tab::Library, tx);
         }
         s.search.focused = true;
         return true;
+    }
+    for (key, tab) in ['1', '2'].into_iter().zip(Tab::ALL) {
+        if ev.is_command(key) {
+            s.show_tab(tab, tx);
+            return true;
+        }
     }
     if ev.is_command('o') {
         if let Some(id) = s.open_item().map(|i| i.id).or(s.selected) {

@@ -41,7 +41,8 @@ dates when loaded. A date is as precise as its source: a year, a month or a day.
 
 ## Storage
 
-- `library.db` (SQLite) is the source of truth: folders, items, files, edits, properties and views.
+- `library.db` (SQLite) is the source of truth: folders, items, files, edits, properties, views,
+  matches and openings.
   File paths are relative to their folder, so moving a library is moving its folders.
 - `cache.db` holds what reading each file gave, by fingerprint, its cover or still, and what TMDB
   said about films, with their posters. Deleting it only costs the time to get them again.
@@ -105,6 +106,16 @@ to an AI.
 
 ## The app
 
+There are two tabs, Home and Library, and later Graph. A page belongs to the tab it was opened from
+and goes back there; the sidebar of views is the Library's alone. Settings are in neither.
+
+Veta hands files to other apps, so it can't know what was watched or read. It keeps the time of each
+opening in `openings`, which nothing could work out later, and leaves the status to people. *Pick
+something* offers what has no status or is planned, and was never opened.
+
+Home's lists lead to a shelf: everything with one director, genre, country or decade, which can be
+made into a view. Shelves of people become their pages once people are records.
+
 It holds a `Library` and draws from it. Scans and pictures run on threads that hand back results the
 window takes when it's woken, so nothing waits for a disk. A view being changed is shown at once and
 saved half a second after the last change.
@@ -121,8 +132,8 @@ In the order planned:
    a property's kind, and merging two items by hand.
 2. Calibre import. Matching books with Open Library (3 requests a second when the app says who it
    is), and episodes with TMDB.
-3. People as records, so one person can be an author, a director and a composer. Films' credits are
-   kept with TMDB's number for each person, which tells namesakes apart.
+3. The Graph tab, and people as records, so one person can be an author, a director and a composer.
+   Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
 4. The EPUB reader, below. Then comics, PDF and video.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading

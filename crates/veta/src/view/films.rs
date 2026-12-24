@@ -280,10 +280,10 @@ pub fn matches_page(s: &App, p: &Palette, kit: &Kit) -> El {
     col().key("matches-page").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(body)
 }
 
-/// What looking films up is doing, or needs, at the foot of the sidebar.
+/// What looking films up is doing, or needs, in the header.
 pub fn status(s: &App, p: &Palette) -> Option<El> {
     if let Some(run) = &s.films.run {
-        return Some(super::sidebar::progress("films-status", "Looking up films", run.done, run.total, p));
+        return Some(super::header::progress("films-status", "Looking up films", run.done, run.total, p));
     }
     if let Some(trouble) = &s.films.trouble {
         let said = match trouble {

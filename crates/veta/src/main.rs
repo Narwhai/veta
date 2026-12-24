@@ -26,6 +26,14 @@ use veta_core::query::{Condition, GroupBy, Layout, Node, Operator};
 fn main() {
     rune::App::new(AppSpec::<App> {
         scenes: &[
+            ("home", |s| s.page = app::Page::Home),
+            ("shelf", |s| {
+                s.page = app::Page::Home;
+                let entries = s.home.tops.first().and_then(|top| top.entries.first());
+                if let Some(shelf) = entries.map(|(shelf, _)| shelf.clone()) {
+                    s.show_shelf(shelf);
+                }
+            }),
             ("table", |s| s.edit_view(|v| v.layout = Layout::Table)),
             ("books", |s| scene_view(s, 1)),
             ("movies", |s| scene_view(s, 2)),
@@ -118,5 +126,6 @@ fn init() -> App {
         eprintln!("{e}");
         std::process::exit(1);
     });
-    App::new(library, warnings, if headless { Prefs::memory() } else { Prefs::open() })
+    let prefs = if headless { Prefs::memory() } else { Prefs::open() };
+    App::new(library, warnings, prefs)
 }

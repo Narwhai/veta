@@ -3,6 +3,8 @@
 mod content;
 mod films;
 mod filters;
+mod header;
+mod home;
 mod item;
 mod menus;
 mod properties;
@@ -20,7 +22,7 @@ use veta_core::online::Size;
 use veta_core::property::{ItemType, id};
 use veta_core::value::{Kind, Value};
 
-use crate::app::{App, Page, Row};
+use crate::app::{App, Page, Row, Tab};
 use crate::art::Subject;
 use crate::icons;
 use crate::palette::Palette;
@@ -45,9 +47,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let p = s.prefs.theme.palette(s.prefs.appearance.dark(cx.system_dark()));
     let kit = Kit::from_palette(PaletteSeed { bg: p.bg2, fg: p.tx, accent: p.accent });
     let mut layer = Vec::new();
-    let page = match (s.page, s.open_item()) {
+    let page = match (&s.page, s.open_item()) {
         (Page::Item(_), Some(found)) => item::page(s, found, &p, &kit, &mut layer),
         (Page::Settings, _) => settings::page(s, &p, &kit),
+        (Page::Home, _) => home::page(s, &p, cx),
+        (Page::Shelf(shelf), _) => home::shelf_page(s, shelf, &p, cx),
         (Page::Matches, _) => films::matches_page(s, &p, &kit),
         _ => col()
             .w_full()
@@ -56,17 +60,24 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(films::offer(s, &p))
             .child(content::content(s, &p, cx)),
     };
-    let body = row()
+    let sidebar = (s.tab() == Some(Tab::Library)).then(|| sidebar::sidebar(s, &p, &kit));
+    let below = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .children(sidebar)
+        .child(col().key("page").grow(1.0).shrink().min_w(0.0).h_full().child(page));
+    let body = col()
         .key("window")
         .w_full()
         .h_full()
         .fill(p.bg)
-        .child(sidebar::sidebar(s, &p, &kit))
-        .child(col().key("page").grow(1.0).shrink().min_w(0.0).h_full().child(page))
+        .child(header::header(s, &p))
+        .child(below)
         // The mouse's back button, anywhere a control doesn't take it.
         .pointer_buttons([PointerButton::Back])
         .on_press(|s: &mut App, tx: &mut Tx| {
-            if tx.button() == PointerButton::Back && s.page != Page::View {
+            if tx.button() == PointerButton::Back && !s.is_at_root() {
                 s.go_back(tx);
             }
         })
@@ -232,7 +243,14 @@ fn button(key: impl Into<String>, glyph: &'static Icon, label: &str, main: bool,
 }
 
 fn back_button(s: &App, p: &Palette) -> El {
-    let to = if s.page == Page::View { "Back".to_owned() } else { s.view().name.clone() };
+    let to = match s.previous() {
+        Some(Page::Home) => "Home".to_owned(),
+        Some(Page::Settings) => "Settings".to_owned(),
+        Some(Page::Matches) => "Films to check".to_owned(),
+        Some(Page::Shelf(shelf)) => shelf.title(),
+        Some(Page::Item(id)) => s.library.item(*id).map_or("Back", Item::title).to_owned(),
+        Some(Page::View) | None => s.view().name.clone(),
+    };
     row()
         .key("back")
         .self_start()

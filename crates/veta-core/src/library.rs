@@ -187,6 +187,10 @@ impl Library {
             edits.entry(row.get(0)?).or_default().push((PropertyId::new(row.get::<_, String>(1)?), stored));
         }
         let mut matches = self.read_matches(only.as_deref())?;
+        let sql = "SELECT item, max(opened) FROM openings WHERE ?1 IS NULL OR item = ?1 GROUP BY item";
+        let mut stmt = self.db.prepare(sql)?;
+        let opened = stmt.query_map([&only], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let opened: HashMap<String, i64> = opened.collect::<rusqlite::Result<_>>()?;
         let mut meta = self.cache.prepare("SELECT meta FROM readings WHERE fingerprint = ? AND meta IS NOT NULL")?;
         let roots: HashMap<RootId, &Path> = self.roots.iter().map(|r| (r.id, r.path.as_path())).collect();
         let mut stmt = self.db.prepare(
@@ -205,6 +209,7 @@ impl Library {
                     id: item,
                     item_type: ItemType::from_code(&item_type).ok_or("Unknown item type")?,
                     added: row.get(2)?,
+                    opened: opened.get(&id).copied(),
                     files: Vec::new(),
                     edits: edits.remove(&id).unwrap_or_default(),
                     matched: matches.remove(&id).unwrap_or_default(),
@@ -359,6 +364,22 @@ impl Library {
         used.find(|v| text_key(v) == key).cloned()
     }
 
+    /// Notes that an item was opened just now.
+    pub fn mark_opened(&mut self, item: ItemId) -> Result<()> {
+        self.mark_opened_at(item, unix_now())
+    }
+
+    fn mark_opened_at(&mut self, item: ItemId, at: i64) -> Result<()> {
+        self.db.execute("INSERT INTO openings(item, opened) VALUES (?,?)", params![item.to_string(), at])?;
+        self.refresh(item)
+    }
+
+    /// Forgets every time an item was opened.
+    pub fn forget_openings(&mut self, item: ItemId) -> Result<()> {
+        self.db.execute("DELETE FROM openings WHERE item = ?", [item.to_string()])?;
+        self.refresh(item)
+    }
+
     /// Changes what an item is.
     pub fn set_type(&mut self, item: ItemId, item_type: ItemType) -> Result<()> {
         self.db.execute("UPDATE items SET type = ? WHERE id = ?", params![item_type.code(), item.to_string()])?;
@@ -375,6 +396,7 @@ impl Library {
         tx.execute("UPDATE files SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE OR IGNORE edits SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE OR IGNORE matches SET item = ?1 WHERE item = ?2", ids)?;
+        tx.execute("UPDATE openings SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("DELETE FROM items WHERE id = ?2 AND ?1 <> ?2", ids)?;
         tx.commit()?;
         self.items.retain(|i| i.id != from);

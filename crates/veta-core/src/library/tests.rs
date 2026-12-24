@@ -148,7 +148,7 @@ fn a_scan_reads_books_once() {
     ] {
         assert_eq!(book.value(id), &value, "{id}");
     }
-    assert_eq!(book.value(id::ADDED), &Value::Date(crate::value::PartialDate::from_unix(unix_now())));
+    assert_eq!(book.value(id::ADDED), &Value::Date(crate::value::PartialDate::local(unix_now())));
     let known = library.known().unwrap();
     let mut stages = Vec::new();
     let found = crate::scan::scan(&known, |stage, _, total| {
@@ -398,7 +398,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&library), ["One", "Two"]);
     let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
-    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-3")).expect("a copy");
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-4")).expect("a copy");
     let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
 
@@ -538,6 +538,27 @@ fn films_are_fetched_again_before_they_have_to_go() {
     assert_eq!((item.title(), item.value(id::TMDB)), ("Taipei Story", &text("77")));
     assert_eq!((item.value(id::YEAR), item.value(id::DIRECTOR)), (&Value::Number(1986.0), &Value::None));
     assert_eq!(lookup(&library, "Taipei Story").tmdb, Some(77));
+}
+
+#[test]
+fn openings_are_kept_and_can_be_forgotten() {
+    let place = Place::new();
+    let mut library = films(&place);
+    let (story, mahjong) = (lookup(&library, "Taipei Story").item, lookup(&library, "Mahjong").item);
+    let opened = |l: &Library, id| l.item(id).and_then(|i| i.opened);
+    assert_eq!(opened(&library, story), None);
+    library.mark_opened_at(story, 1_700_000_000).unwrap();
+    library.mark_opened_at(story, 1_600_000_000).unwrap();
+    library.mark_opened_at(mahjong, 1_650_000_000).unwrap();
+    drop(library);
+    let mut library = place.open();
+    assert_eq!((opened(&library, story), opened(&library, mahjong)), (Some(1_700_000_000), Some(1_650_000_000)));
+    assert!(matches!(library.item(story).unwrap().value(id::OPENED), Value::Date(_)));
+    library.merge(mahjong, story).unwrap();
+    assert_eq!(opened(&library, mahjong), Some(1_700_000_000), "it comes with what it's merged into");
+    library.forget_openings(mahjong).unwrap();
+    assert_eq!(opened(&library, mahjong), None);
+    assert!(library.item(mahjong).unwrap().value(id::OPENED).is_none());
 }
 
 #[test]

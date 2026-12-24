@@ -5,6 +5,7 @@ use veta_core::query::{Direction, Sort};
 
 use super::*;
 use crate::app::Menu;
+use crate::app::home::{FINISHED, IN_PROGRESS, has_status};
 
 pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
     let Some((menu, at)) = s.menu.clone() else { return };
@@ -20,10 +21,22 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
         Menu::Item(id) => {
             let Some(found) = s.library.item(id) else { return };
             let gone = !found.is_available();
+            let status = |status: &'static str, word: &str| {
+                let is_on = has_status(found, status);
+                let label = if is_on { format!("Not {word}") } else { format!("Mark as {word}") };
+                item(&label, move |s, _| s.set_status(id, (!is_on).then_some(status)))
+            };
             built
                 .group_label(found.title().to_owned())
                 .item(item("Open", move |s, _| s.open(id)).disabled(gone))
                 .item(item("Show in folder", move |s, _| s.reveal(id)))
+                .separator()
+                .item(status(IN_PROGRESS, "in progress"))
+                .item(status(FINISHED, "finished"))
+                .item(
+                    item("Forget when it was opened", move |s, _| s.forget_openings(id))
+                        .disabled(found.opened.is_none()),
+                )
                 .separator()
                 .item(item("Edit properties", move |s, _| s.show_item(id)))
         }

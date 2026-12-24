@@ -61,7 +61,8 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
                             let cards = s
                                 .cards(start, section)
                                 .iter()
-                                .map(|&i| card(s, &s.library.items()[i], card_w, ratio, &p));
+                                .map(|&i| &s.library.items()[i])
+                                .map(|i| card(s, format!("card-{}", i.id), i, card_w, ratio, true, &p));
                             row().key(key).w_full().gap(CARD_GAP).pb(CARD_GAP).items_start().children(cards)
                         })
                     }
@@ -141,10 +142,11 @@ fn header(key: String, section: &Section, open: bool, p: &Palette) -> El {
         .child(text(section.items.len().to_string()).font(NUM).color(p.tx3))
 }
 
-fn card(s: &App, item: &Item, width: f32, ratio: f32, p: &Palette) -> El {
+/// An item as a card. One that's in the view's list shows the selection and what the search found.
+pub fn card(s: &App, key: String, item: &Item, width: f32, ratio: f32, is_listed: bool, p: &Palette) -> El {
     let id = item.id;
     let under = byline(item);
-    let words = search_words(s);
+    let words = if is_listed { search_words(s) } else { Vec::new() };
     let open = el()
         .key("open")
         .pin(None, None, Some(8.0), Some(8.0))
@@ -161,7 +163,7 @@ fn card(s: &App, item: &Item, width: f32, ratio: f32, p: &Palette) -> El {
         .help("Open in its app")
         .on_press(move |s: &mut App| s.open(id))
         .child(icon(&icons::OPEN, 15.0).color(p.on_accent));
-    let is_selected = s.selected == Some(id);
+    let is_selected = is_listed && s.selected == Some(id);
     let mut art = artwork(picture(s, item), item, ratio, p).w_full();
     if is_selected {
         art = art.border(2.0, p.accent);
@@ -179,7 +181,7 @@ fn card(s: &App, item: &Item, width: f32, ratio: f32, p: &Palette) -> El {
     };
     let missing = (!item.is_available()).then(|| text("Not found").font(SMALL).color(p.red));
     col()
-        .key(format!("card-{id}"))
+        .key(key)
         .w(width)
         .gap(2.0)
         .hover_group()
@@ -201,7 +203,7 @@ fn card(s: &App, item: &Item, width: f32, ratio: f32, p: &Palette) -> El {
         .children(missing)
 }
 
-fn welcome(s: &App, p: &Palette) -> El {
+pub fn welcome(s: &App, p: &Palette) -> El {
     if s.scan.is_some() {
         return message(
             None,

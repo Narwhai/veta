@@ -77,6 +77,18 @@ line_icon!(
 );
 line_icon!(SPLIT, "v-split", "M12 20 V13 L5 6", "M12 13 L19 6", "M5 11 V6 H10", "M14 6 H19 V11");
 line_icon!(ALERT, "v-alert", "M12 4 L21 19.5 H3 Z", "M12 10 V14.5", "M12 17 V17.1");
+line_icon!(HOUSE, "v-house", "M4 10.5 L12 4 L20 10.5", "M6 9 V19.5 H10 V14.5 H14 V19.5 H18 V9");
+line_icon!(LIBRARY, "v-library", "M5 4.5 V19.5", "M9.5 8 V19.5", "M14 5 V19.5", "M17 5.5 L21 19");
+line_icon!(FORWARD, "v-forward", "M9 5 L16 12 L9 19");
+line_icon!(
+    SHUFFLE,
+    "v-shuffle",
+    "M3 7 H7 C11 7 12 17 16 17 H21",
+    "M3 17 H7 C8.7 17 9.8 15.4 10.8 13.6",
+    "M13.4 9.8 C14.2 8.2 15 7 16 7 H21",
+    "M18 4 L21 7 L18 10",
+    "M18 14 L21 17 L18 20"
+);
 line_icon!(SEARCH, "v-search", "M10.5 4 A6.5 6.5 0 1 0 10.5 17 A6.5 6.5 0 1 0 10.5 4 Z", "M15.3 15.3 L20.5 20.5");
 line_icon!(LINK, "v-link", "M14 4 H20 V10", "M20 4 L11 13", "M18 14 V20 H4 V6 H10");
 /// TMDB's own, unchanged: its terms want it wherever its data is credited.

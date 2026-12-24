@@ -4,7 +4,6 @@ use rune::ScrollSpec;
 
 use super::toolbar::select;
 use super::*;
-use crate::files;
 
 /// How large the picture is: a book's cover by its width, a film's still by its own shape.
 const COVER_W: f32 = 220.0;
@@ -86,7 +85,7 @@ fn measured(item: &Item) -> String {
 }
 
 fn files_section(item: &Item, p: &Palette) -> El {
-    let several = item.files.len() > 1;
+    let (item_id, several) = (item.id, item.files.len() > 1);
     let title = if several { format!("{} files", item.files.len()) } else { "File".to_owned() };
     let rows = item.files.iter().enumerate().map(|(n, file)| {
         let (id, to_open, to_show) = (file.id, file.path.clone(), file.path.clone());
@@ -105,9 +104,9 @@ fn files_section(item: &Item, p: &Palette) -> El {
             false => text(Kind::Size.display(&Value::Number(file.size as f64))).font(NUM).color(p.tx3),
         };
         let open = icon_button(format!("file{n}-open"), &icons::OPEN, "Open in its app", p)
-            .on_press(move |s: &mut App| s.act_on_file(&to_open, files::open));
+            .on_press(move |s: &mut App| s.open_file(item_id, &to_open));
         let show = icon_button(format!("file{n}-show"), &icons::FOLDER, "Show in folder", p)
-            .on_press(move |s: &mut App| s.act_on_file(&to_show, files::reveal));
+            .on_press(move |s: &mut App| s.reveal_file(&to_show));
         let split = several.then(|| {
             icon_button(format!("file{n}-split"), &icons::SPLIT, "This isn't the same thing: give it its own page", p)
                 .on_press(move |s: &mut App| s.split(id))

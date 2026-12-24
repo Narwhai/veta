@@ -89,7 +89,8 @@ impl Library {
                 json!({
                     "id": item.id,
                     "type": item.item_type,
-                    "added": PartialDate::from_unix(item.added).to_string(),
+                    "added": PartialDate::local(item.added).to_string(),
+                    "opened": item.opened.map(|at| PartialDate::local(at).to_string()),
                     "files": item.files.iter().map(|f| f.path.to_string_lossy()).collect::<Vec<_>>(),
                     "values": values,
                     "film": item.film().map(|f| f.url()),

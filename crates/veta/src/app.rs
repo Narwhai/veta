@@ -2,11 +2,12 @@
 
 mod editor;
 pub mod films;
+pub mod home;
 mod keys;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -34,11 +35,34 @@ const UNDO_FOR: Duration = Duration::from_secs(8);
 /// A wide card for films, against a portrait one for books, at the same setting.
 const WIDE_CARD: f32 = 1.5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The tabs along the top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Home,
+    Library,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 2] = [Tab::Home, Tab::Library];
+
+    /// The value saved in the preferences.
+    pub fn id(self) -> &'static str {
+        match self {
+            Tab::Home => "home",
+            Tab::Library => "library",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Page {
+    Home,
     /// The active view.
     View,
     Item(ItemId),
+    /// Everything with something in common.
+    Shelf(home::Shelf),
     /// Films that could be one of several.
     Matches,
     Settings,
@@ -131,8 +155,10 @@ pub struct App {
     unsaved_since: Option<Instant>,
 
     pub page: Page,
-    /// Pages to go back to, the last first. The view isn't on it.
+    /// Pages to go back to, the last last. The view isn't on it: it's under all of them, unless
+    /// the first is Home.
     history: Vec<Page>,
+    pub home: home::Home,
     pub search: TextEdit,
     /// What the active view lists, and how many items each view has without a search.
     pub shown: Evaluated,
@@ -193,6 +219,7 @@ impl App {
             unsaved_since: None,
             page: Page::View,
             history: Vec::new(),
+            home: home::Home::new(),
             search: TextEdit::new(""),
             shown: Evaluated::default(),
             counts: Vec::new(),
@@ -228,6 +255,9 @@ impl App {
         }
         let titles = app.prefs.titles;
         app.keep(|l| l.set_titles(titles));
+        if app.prefs.tab == Tab::Home {
+            app.page = Page::Home;
+        }
         app.films.key = TextEdit::new(app.prefs.tmdb_key.clone());
         app.library_changed();
         app
@@ -243,6 +273,7 @@ impl App {
         self.waker = Some(waker);
         self.headless = headless;
         if !headless {
+            self.shuffle_picks();
             self.connect();
             self.rescan();
         }
@@ -392,10 +423,7 @@ impl App {
 
     /// Shows the view at `index`, from the top.
     pub fn show_view(&mut self, index: usize, tx: &mut Tx) {
-        self.close_panel();
-        self.close_editor();
-        self.history.clear();
-        self.page = Page::View;
+        self.show_tab(Tab::Library, tx);
         if self.active != index {
             self.active = index;
             self.prefs.view = Some(self.view().id);
@@ -500,9 +528,12 @@ impl App {
         if let Page::Item(id) = self.page
             && self.library.item(id).is_none()
         {
-            self.page = Page::View;
+            // What's left to go back to may be its page too.
+            self.page = if self.tab() == Some(Tab::Home) { Page::Home } else { Page::View };
+            self.history.clear();
             self.editor = None;
         }
+        self.home.update(&self.library);
         self.refresh();
     }
 
@@ -591,6 +622,53 @@ impl App {
 
     // Pages
 
+    /// The tab a page was opened from. Settings are in neither.
+    pub fn tab(&self) -> Option<Tab> {
+        match (&self.page, self.history.first()) {
+            (Page::Settings, _) => None,
+            (Page::Home, _) | (_, Some(Page::Home)) => Some(Tab::Home),
+            _ => Some(Tab::Library),
+        }
+    }
+
+    /// The page Back goes to, `None` being the view.
+    pub fn previous(&self) -> Option<&Page> {
+        self.history.last()
+    }
+
+    /// Whether there's nothing to go back to.
+    pub fn is_at_root(&self) -> bool {
+        matches!(self.page, Page::View | Page::Home) && self.history.is_empty()
+    }
+
+    /// Shows a tab's first page, where it was left.
+    pub fn show_tab(&mut self, tab: Tab, tx: &mut Tx) {
+        self.close_panel();
+        self.close_editor();
+        self.films.finder = None;
+        self.history.clear();
+        self.page = match tab {
+            Tab::Home => Page::Home,
+            Tab::Library => Page::View,
+        };
+        self.restore_scroll(tx);
+        if self.prefs.tab != tab {
+            self.prefs.tab = tab;
+            self.prefs.save();
+        }
+    }
+
+    fn restore_scroll(&self, tx: &mut Tx) {
+        match self.page {
+            Page::View => {
+                let [x, y] = self.scroll.get();
+                tx.scroll_to_instant("items", x, y);
+            }
+            Page::Home => self.restore_home(tx),
+            _ => {}
+        }
+    }
+
     fn go_to(&mut self, page: Page) {
         self.close_panel();
         self.close_editor();
@@ -618,10 +696,7 @@ impl App {
         self.close_editor();
         self.films.finder = None;
         self.page = self.history.pop().unwrap_or(Page::View);
-        if self.page == Page::View {
-            let [x, y] = self.scroll.get();
-            tx.scroll_to_instant("items", x, y);
-        }
+        self.restore_scroll(tx);
     }
 
     pub fn open_item(&self) -> Option<&Item> {
@@ -663,24 +738,43 @@ impl App {
 
     /// Opens an item's file in the system's app for it.
     pub fn open(&mut self, id: ItemId) {
-        self.with_file(id, files::open);
+        if let Some(path) = self.main_path(id) {
+            self.open_file(id, &path);
+        }
+    }
+
+    /// Opens one of an item's files, and notes when.
+    pub fn open_file(&mut self, id: ItemId, path: &Path) {
+        // Headless runs don't start other apps.
+        let opened = if self.headless { Ok(()) } else { files::open(path) };
+        match opened {
+            Ok(()) => {
+                self.keep(|l| l.mark_opened(id));
+                self.library_changed();
+            }
+            Err(e) => self.say(e),
+        }
     }
 
     pub fn reveal(&mut self, id: ItemId) {
-        self.with_file(id, files::reveal);
+        if let Some(path) = self.main_path(id) {
+            self.reveal_file(&path);
+        }
     }
 
-    fn with_file(&mut self, id: ItemId, action: impl FnOnce(&std::path::Path) -> Result<(), String>) {
-        let Some(path) = self.library.item(id).and_then(|i| i.main_file()).map(|f| f.path.clone()) else { return };
-        if let Err(e) = action(&path) {
+    pub fn reveal_file(&mut self, path: &Path) {
+        if let Err(e) = files::reveal(path) {
             self.say(e);
         }
     }
 
-    pub fn act_on_file(&mut self, path: &std::path::Path, action: fn(&std::path::Path) -> Result<(), String>) {
-        if let Err(e) = action(path) {
-            self.say(e);
-        }
+    fn main_path(&self, id: ItemId) -> Option<PathBuf> {
+        Some(self.library.item(id)?.main_file()?.path.clone())
+    }
+
+    pub fn forget_openings(&mut self, id: ItemId) {
+        self.keep(|l| l.forget_openings(id));
+        self.library_changed();
     }
 
     pub fn set_type(&mut self, id: ItemId, item_type: ItemType) {

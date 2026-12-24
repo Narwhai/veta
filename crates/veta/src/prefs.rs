@@ -6,6 +6,7 @@ use rune::rune_json::Value as Json;
 use veta_core::online::Titles;
 use veta_core::query::ViewId;
 
+use crate::app::Tab;
 use crate::palette::{Appearance, Theme};
 
 /// How wide cards aim to be in a grid that hasn't its own size, in points.
@@ -16,6 +17,7 @@ pub struct Prefs {
     store: Store,
     pub theme: Theme,
     pub appearance: Appearance,
+    pub tab: Tab,
     pub view: Option<ViewId>,
     /// Whether films are looked up online. `None` until someone has said.
     pub films: Option<bool>,
@@ -30,9 +32,10 @@ impl Prefs {
         Prefs::from(Store::open("veta"))
     }
 
-    /// Nothing reaches the disk: tests and headless runs.
+    /// Nothing reaches the disk: tests and headless runs. They're mostly about the library, so
+    /// that's where they start.
     pub fn memory() -> Prefs {
-        Prefs::from(Store::memory())
+        Prefs { tab: Tab::Library, ..Prefs::from(Store::memory()) }
     }
 
     fn from(store: Store) -> Prefs {
@@ -43,15 +46,17 @@ impl Prefs {
         let theme = text("theme").and_then(|id| Theme::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let appearance = text("appearance").and_then(|id| Appearance::ALL.into_iter().find(|a| a.id() == id));
         let view = text("view").and_then(|id| ViewId::parse(&id));
+        let tab = text("tab").and_then(|id| Tab::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let films = text("films").map(|on| on == "on");
         let tmdb_key = text("tmdb_key").unwrap_or_default();
         let titles = text("titles").and_then(|id| Titles::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
-        Prefs { titles, theme, appearance: appearance.unwrap_or_default(), view, films, tmdb_key, store }
+        Prefs { tab, titles, theme, appearance: appearance.unwrap_or_default(), view, films, tmdb_key, store }
     }
 
     /// Saves the current values. Losing one costs a click, so a failure is only worth a line.
     pub fn save(&mut self) {
         let mut entries = vec![("theme", self.theme.id().to_owned()), ("appearance", self.appearance.id().to_owned())];
+        entries.push(("tab", self.tab.id().to_owned()));
         entries.extend(self.view.map(|v| ("view", v.to_string())));
         entries.extend(self.films.map(|on| ("films", if on { "on" } else { "off" }.to_owned())));
         entries.push(("titles", self.titles.id().to_owned()));

@@ -9,7 +9,7 @@ use super::{Error, Result, films, unix_now, write_view};
 use crate::property::ItemType;
 use crate::query::View;
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 pub(super) const V1: &str = "
 -- A removed folder stays, inactive, with its files: nothing typed is lost with it.
@@ -74,6 +74,15 @@ CREATE TABLE matches (
 ) WITHOUT ROWID;
 PRAGMA user_version = 3;";
 
+const V4: &str = "
+-- Each time an item was opened from Veta.
+CREATE TABLE openings (
+    item TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    opened INTEGER NOT NULL
+);
+CREATE INDEX openings_item ON openings(item, opened);
+PRAGMA user_version = 4;";
+
 /// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
 /// back for the JSON copy that goes with it.
 pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
@@ -97,7 +106,7 @@ pub(super) fn prepare(db: &mut Connection) -> Result<()> {
     if version > VERSION {
         return Err("This library needs a newer version of Veta.".into());
     }
-    for step in [V1, V2, V3].iter().skip(version as usize) {
+    for step in [V1, V2, V3, V4].iter().skip(version as usize) {
         tx.execute_batch(step)?;
     }
     if version == 0 {
