@@ -97,25 +97,31 @@ impl Tmdb {
     /// The film's details, or `None` when there's no such film. The titles are every one it has
     /// gone by, for matching.
     pub(super) fn film(&self, id: u64) -> Result<Option<(Film, Vec<String>)>, Trouble> {
-        let more = [("append_to_response", "credits,alternative_titles,translations")];
+        let more = [("append_to_response", "credits,alternative_titles,translations,release_dates")];
         Ok(self.get(&format!("/movie/{id}"), &more)?.as_ref().and_then(film))
     }
 
-    /// Films by title, the likeliest first, as (id, year).
-    pub(super) fn search(
-        &self,
-        title: &str,
-        year: Option<u32>,
-        adult: bool,
-    ) -> Result<Vec<(u64, Option<u32>)>, Trouble> {
+    /// Films by title, the likeliest first.
+    pub(super) fn search(&self, title: &str, year: Option<u32>, adult: bool) -> Result<Vec<Hit>, Trouble> {
         let year = year.map(|y| y.to_string());
         let mut params = vec![("query", title), ("include_adult", if adult { "true" } else { "false" })];
         params.extend(year.as_deref().map(|y| ("year", y)));
         let Some(answer) = self.get("/search/movie", &params)? else { return Ok(Vec::new()) };
-        let hit = |hit: &Json| {
-            Some((hit["id"].as_u64()?, hit["release_date"].as_str().and_then(|d| d.get(..4)?.parse().ok())))
-        };
-        Ok(answer["results"].as_array().into_iter().flatten().filter_map(hit).collect())
+        Ok(answer["results"].as_array().into_iter().flatten().filter_map(Hit::read).collect())
+    }
+
+    /// What the people called this directed.
+    pub(super) fn directed_by(&self, name: &str) -> Result<Vec<Hit>, Trouble> {
+        let Some(answer) = self.get("/search/person", &[("query", name)])? else { return Ok(Vec::new()) };
+        let is_director = |p: &&Json| p["known_for_department"] == "Directing";
+        let people = answer["results"].as_array().into_iter().flatten().filter(is_director);
+        let mut films = Vec::new();
+        for id in people.filter_map(|p| p["id"].as_u64()).take(2) {
+            let Some(credits) = self.get(&format!("/person/{id}/movie_credits"), &[])? else { continue };
+            let crew = credits["crew"].as_array().into_iter().flatten().filter(|c| c["job"] == "Director");
+            films.extend(crew.filter_map(Hit::read));
+        }
+        Ok(films)
     }
 
     /// Films to choose from for what a person typed: a title, one with its year, a link to the
@@ -134,7 +140,7 @@ impl Tmdb {
                 if found.is_empty() {
                     found = self.search(&title, year, true)?;
                 }
-                let mut ids: Vec<u64> = found.into_iter().map(|(id, _)| id).collect();
+                let mut ids: Vec<u64> = found.into_iter().map(|hit| hit.id).collect();
                 let mut seen = std::collections::HashSet::new();
                 ids.retain(|id| seen.insert(*id));
                 ids
@@ -215,6 +221,21 @@ impl Tmdb {
     }
 }
 
+/// A film in a list, which has less about it than its page.
+pub(super) struct Hit {
+    pub id: u64,
+    pub year: Option<u32>,
+    pub titles: [String; 2],
+}
+
+impl Hit {
+    fn read(json: &Json) -> Option<Hit> {
+        let title = |key: &str| json[key].as_str().unwrap_or_default().to_owned();
+        let year = json["release_date"].as_str().and_then(|d| d.get(..4)?.parse().ok());
+        Some(Hit { id: json["id"].as_u64()?, year, titles: [title("title"), title("original_title")] })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Typed {
     Title(String, Option<u32>),
@@ -254,6 +275,15 @@ fn away(e: ureq::Error) -> Trouble {
         }
         _ => "The connection to TMDB failed.".into(),
     })
+}
+
+/// When it was first shown anywhere. TMDB's own date is often when it came out in cinemas, a year
+/// or two after the festival people date it by.
+fn first_shown(json: &Json) -> Option<String> {
+    let countries = json["release_dates"]["results"].as_array().into_iter().flatten();
+    let dates = countries.flat_map(|c| c["release_dates"].as_array().into_iter().flatten());
+    let dates = dates.map(|d| &d["release_date"]).chain([&json["release_date"]]);
+    dates.filter_map(|d| d.as_str()?.get(..10)).min().map(str::to_owned)
 }
 
 /// What's spoken, the language it was made in first, by the names files' languages have here.
@@ -307,7 +337,7 @@ fn film(json: &Json) -> Option<(Film, Vec<String>)> {
     let found = Film {
         id: json["id"].as_u64()?,
         original_title: text(&json["original_title"]).unwrap_or_else(|| title.clone()),
-        released: text(&json["release_date"]),
+        released: first_shown(json),
         minutes: json["runtime"].as_u64().filter(|m| *m > 0).and_then(|m| m.try_into().ok()),
         overview: text(&json["overview"]).unwrap_or_default(),
         genres: names(&json["genres"], "name"),
@@ -400,6 +430,10 @@ pub(crate) mod tests {
             "genres": [{ "id": 18, "name": "Drama" }], "production_countries": [{ "iso_3166_1": "TW", "name": "Taiwan" }],
             "spoken_languages": [{ "english_name": "Mandarin", "iso_639_1": "zh", "name": "普通话" }],
             "production_companies": [{ "id": 1, "name": "Evergreen Film" }],
+            "release_dates": { "results": [
+                { "iso_3166_1": "US", "release_dates": [{ "type": 3, "release_date": "2017-04-07T00:00:00.000Z" }] },
+                { "iso_3166_1": "FR", "release_dates": [{ "type": 1, "release_date": "" }] },
+            ] },
             "belongs_to_collection": { "id": 9, "name": "The Trilogy Collection" },
             "credits": {
                 "crew": [
@@ -451,6 +485,17 @@ pub(crate) mod tests {
         let asked = server.asked.lock().unwrap()[0].clone();
         assert!(asked.contains("api_key=shortkey") && !asked.to_lowercase().contains("authorization"));
         assert_eq!(server.client("k").film(78), Ok(None), "there's no such film");
+    }
+
+    #[test]
+    fn a_film_is_from_when_it_was_first_shown() {
+        let shown = |date: &str| serde_json::json!({ "release_dates": [{ "release_date": date }] });
+        let film = serde_json::json!({
+            "release_date": "2018-03-22",
+            "release_dates": { "results": [shown("2018-03-15T00:00:00.000Z"), shown("2017-10-13T00:00:00.000Z")] },
+        });
+        assert_eq!(first_shown(&film).as_deref(), Some("2017-10-13"));
+        assert_eq!(first_shown(&serde_json::json!({ "release_date": "" })), None);
     }
 
     #[test]

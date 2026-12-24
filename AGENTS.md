@@ -17,7 +17,8 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 - `library.db` holds only what can't be worked out again. Anything that can goes in `cache.db`.
 - Nothing goes online unless the person turned it on. Tests and snapshots never do: they use a
   stand-in server on this machine.
-- Never commit a TMDB key, and never give what TMDB says to a model.
+- Never commit a TMDB key. `.env` is ignored and is the place for one.
+- TMDB's terms rule out AI features built on what it says, so don't add any.
 - Scans never touch the database; `Library::apply` does, in one transaction.
 - A schema change is a new migration step in `library/schema.rs`, with a test that opens the old one.
 - When reading a file gives something new, raise `extract::VERSION` so files are read again.

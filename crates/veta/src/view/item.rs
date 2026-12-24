@@ -14,9 +14,10 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     let id = item.id;
     let image = picture(s, item);
     let is_book = item.item_type == ItemType::Book;
+    let has_poster = item.film().is_some_and(|f| f.poster.is_some());
     let ratio =
         image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0).map(|(w, h)| w as f32 / h as f32);
-    let ratio = ratio.unwrap_or(if is_book { 2.0 / 3.0 } else { 16.0 / 9.0 }).clamp(0.5, 2.6);
+    let ratio = ratio.unwrap_or(if is_book || has_poster { 2.0 / 3.0 } else { 16.0 / 9.0 }).clamp(0.5, 2.6);
     let width = if ratio < 1.0 { COVER_W } else { STILL_W };
     let art = artwork(image, item, ratio, p).key("item-art").w(width);
 

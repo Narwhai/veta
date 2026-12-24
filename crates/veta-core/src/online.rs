@@ -1,6 +1,6 @@
 //! What online sources say about things in the library. Only films so far, from TMDB.
 //!
-//! Looking something up sends its title and year, so nothing here runs unless the app was told it
+//! Looking something up sends its title, director, year and IMDb ID, so nothing here runs unless the app was told it
 //! may. TMDB's terms let what it says be kept for six months, so it's fetched again before then
 //! and thrown away after; see [`KEEP`].
 

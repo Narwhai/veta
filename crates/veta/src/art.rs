@@ -218,9 +218,6 @@ impl Art {
             Source::Here(store) => {
                 // Headless runs stay offline, showing what was fetched before.
                 let image = picture(store, &self.images, &subject.job(), None);
-                if let Some(image) = &image {
-                    let _ = image.wait();
-                }
                 slots.arrive([(key, image.clone())]);
                 image
             }
@@ -267,7 +264,10 @@ fn picture(store: &Artwork, images: &ImageCache, job: &Job, tmdb: Option<&Tmdb>)
         },
     };
     let rgba = image::load_from_memory(&jpeg).ok()?.into_rgba8();
-    Some(images.rgba(rgba.width(), rgba.height(), rgba.into_raw()))
+    let image = images.rgba(rgba.width(), rgba.height(), rgba.into_raw());
+    // Its size isn't known before, and the view takes its shape from that.
+    let _ = image.wait();
+    Some(image)
 }
 
 impl Slots {

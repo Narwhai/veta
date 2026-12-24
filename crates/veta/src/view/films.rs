@@ -24,7 +24,7 @@ pub fn offer(s: &App, p: &Palette) -> Option<El> {
         .gap(2.0)
         .child(text("Get posters, directors and casts for your films?").font(TITLE).color(p.tx))
         .child(
-            text("Veta can look them up on TMDB, a free film database. That sends TMDB their titles and years.")
+            text("Veta can look them up on TMDB, a free film database. That sends TMDB their titles, directors and years.")
                 .font(SMALL)
                 .color(p.tx2)
                 .wrap(),
@@ -138,7 +138,10 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
                 .child(quiet("film-search-go", "Search", p).on_press(|s: &mut App| s.find_films()))
                 .child(quiet("film-search-close", "Cancel", p).on_press(|s: &mut App| s.films.finder = None))
         }
-        None => row().w_full().child(text("Which film is this?").font(GROUP).color(p.tx)),
+        None => {
+            let asked = if films.len() == 1 { "Is it this one?" } else { "Which film is this?" };
+            row().w_full().child(text(asked).font(GROUP).color(p.tx))
+        }
     };
     let mut bottom = row().gap(4.0).flex_wrap();
     if finder.is_none() && s.can_look_up() {
@@ -148,7 +151,11 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
         );
     }
     if item.matched != Match::Refused {
-        let label = if item.film().is_some() { "Not on TMDB" } else { "None of these" };
+        let label = match films.len() {
+            _ if item.film().is_some() => "Not on TMDB",
+            1 => "No",
+            _ => "None of these",
+        };
         bottom = bottom.child(
             quiet(format!("film-none-{id}"), label, p)
                 .help("Leaves it as its file says, and doesn't look it up again")
@@ -223,7 +230,7 @@ pub fn matches_page(s: &App, p: &Palette, kit: &Kit) -> El {
     let about = match items.len() {
         0 => "Nothing left to check.",
         _ => {
-            "These could be one of several films, or didn't quite agree with the one that was found. Press the right one."
+            "These could be one of several films, or didn't quite agree with the one that was found. Press the right one's poster."
         }
     };
     let sections = items.into_iter().map(|item| {
@@ -361,7 +368,7 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
         .pt(4.0)
         .child(el().size(92.0, 12.0).center().child(icon(&icons::TMDB_LOGO, 92.0)))
         .child(text(online::NOTICE).font(SMALL).color(p.tx3).wrap().shrink());
-    let about = "Veta can look your films up on TMDB for posters, directors, casts and more. That sends TMDB their titles, years and IMDb IDs, and nothing else. What you typed yourself always stays.";
+    let about = "Veta can look your films up on TMDB for posters, directors, casts and more. That sends TMDB their titles, directors, years and IMDb IDs, and nothing else. What you typed yourself always stays.";
     super::settings::section("settings-films", "Film details", about, p)
         .child(row_of("Look up").child(switch))
         .child(row_of("Key").child(field).child(get))

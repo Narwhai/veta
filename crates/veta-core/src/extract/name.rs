@@ -40,7 +40,9 @@ pub fn guess(path: &Path, format: Format) -> (ItemType, Metadata) {
         push(&mut out, id::TITLE, name.title);
     }
     push(&mut out, id::YEAR, name.year.map(|y| y.to_string()).unwrap_or_default());
-    push(&mut out, id::DIRECTOR, name.director.unwrap_or_default());
+    for director in name.directors {
+        push(&mut out, id::DIRECTOR, director);
+    }
     push(&mut out, id::IMDB, name.imdb.unwrap_or_default());
     (item_type, out)
 }
@@ -79,7 +81,7 @@ fn has_lines(word: &str) -> bool {
 struct Name {
     title: String,
     year: Option<u32>,
-    director: Option<String>,
+    directors: Vec<String>,
     /// Season, episode, and the episode's title.
     episode: Option<(u32, u32, String)>,
     imdb: Option<String>,
@@ -95,7 +97,7 @@ impl Name {
         let spaces = raw.matches(' ').count();
         let mut text = raw.replace('_', " ");
         if raw.matches('.').count() > spaces {
-            text = text.replace('.', " ");
+            text = dots_to_spaces(&text);
         }
         if spaces == 0 {
             text = text.replace('+', " ");
@@ -122,11 +124,14 @@ impl Name {
         let mut start = 0;
         if let Some(year) = Year::find(&text, end) {
             name.year = Some(year.number);
-            name.director = year.director;
+            name.directors = year.director.into_iter().collect();
+            if name.directors.is_empty() {
+                name.directors = credited(&text[year.end..end.max(year.end)]);
+            }
             match title_after(&text[..end], year.start) {
                 // "Joseph Cornell - 1957 - Angel".
-                Some(at) if name.director.is_none() => {
-                    name.director = Some(tidy(&text[..year.start]));
+                Some(at) if name.directors.is_empty() => {
+                    name.directors.push(tidy(&text[..year.start]));
                     start = at;
                 }
                 _ => end = end.min(year.start),
@@ -140,6 +145,40 @@ impl Name {
         }
         name
     }
+}
+
+/// Dots for spaces, keeping the ones in "U.S.A.".
+fn dots_to_spaces(name: &str) -> String {
+    let parts: Vec<&str> = name.split('.').collect();
+    let is_initial = |n: usize| parts.get(n).is_some_and(|p| p.len() == 1 && p.bytes().all(|b| b.is_ascii_uppercase()));
+    let mut out = String::with_capacity(name.len());
+    for (n, part) in parts.iter().enumerate() {
+        out.push_str(part);
+        let is_in = is_initial(n) && is_initial(n + 1);
+        let is_last = is_initial(n) && n > 0 && is_initial(n - 1);
+        if is_in || is_last {
+            out.push('.');
+        }
+        if !is_in && n + 1 < parts.len() {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// Who it's by, when that's what follows the year: "(2024) by Diaa Lagan & Fuad Halwani",
+/// "(1982) dir. Nathaniel Dorsky".
+fn credited(after: &str) -> Vec<String> {
+    let after = after.trim_start();
+    let lower = after.to_lowercase();
+    let said = ["directed by ", "dir. ", "dir ", "by "].iter().find(|w| lower.starts_with(**w));
+    let Some(names) = said.and_then(|w| after.get(w.len()..)) else { return Vec::new() };
+    let names = names.split(['[', '(']).next().unwrap_or_default();
+    let is_name = |n: &String| {
+        !n.is_empty() && n.chars().count() <= 40 && n.chars().all(|c| c.is_alphabetic() || " .'’-".contains(c))
+    };
+    let names: Vec<String> = names.split([',', '&']).flat_map(|n| n.split(" and ")).map(tidy).collect();
+    if names.iter().all(is_name) { names } else { Vec::new() }
 }
 
 /// Where the title starts in "Director - 1957 - Title" and "Director - (2009) Title", given where
@@ -167,6 +206,8 @@ struct Year {
     number: u32,
     /// Where the title ends: at the year, or the bracket it's in.
     start: usize,
+    /// Past its bracket.
+    end: usize,
     director: Option<String>,
 }
 
@@ -201,14 +242,15 @@ impl Year {
         }
         let bracket = text[..at].rfind(['(', '[']).filter(|&open| !text[open..at].contains([')', ']']));
         let Some(open) = bracket else {
-            return Some(Year { number, start: at, director: None });
+            return Some(Year { number, start: at, end: at + 4, director: None });
         };
         // "(Director, 1971)", and only that: "(English subs, 1971)" has no way to be told apart.
         let closed = matches!(bytes.get(at + 4), Some(b')' | b']'));
         let director = text[open + 1..at].trim_end().strip_suffix(',').map(str::trim).filter(|d| {
             closed && !d.is_empty() && d.chars().all(|c| c.is_alphabetic() || " .'’-&".contains(c)) && d.len() <= 60
         });
-        Some(Year { number, start: open, director: director.map(str::to_owned) })
+        let end = at + 4 + usize::from(closed);
+        Some(Year { number, start: open, end, director: director.map(str::to_owned) })
     }
 }
 
@@ -289,6 +331,15 @@ mod tests {
             ("Kurt KREN - 1964 - 9-64 O tannenbaum.avi", "9-64 O tannenbaum | 1964 | Kurt KREN"),
             ("Jiayin Liu - (2009) Oxhide II.mkv", "Oxhide II | 2009 | Jiayin Liu"),
             ("Lights - Marie Menken - 1966.mkv", "Lights - Marie Menken | 1966"),
+            ("untitled (2023) by Park Kyujae [KWMG-FxkKH4].mkv", "untitled | 2023 | Park Kyujae"),
+            ("Swain 1950 dir Gregory Markopoulos.mkv", "Swain | 1950 | Gregory Markopoulos"),
+            (
+                "Gaza.MP4 (2024) by Diaa Lagan, Mohannad El-Masria & Fuad Halwani [6xpAd6dPUS4].mp4",
+                "Gaza.MP4 | 2024 | Diaa Lagan+Mohannad El-Masria+Fuad Halwani",
+            ),
+            ("Holiday (2019) by the sea at 5.mkv", "Holiday | 2019"),
+            ("Christmas.U.S.A.1949.DVDRip.x264-HANDJOB.mkv", "Christmas U.S.A | 1949"),
+            ("As.I.Was.Moving.2000.1080p.mkv", "As I Was Moving | 2000"),
             (
                 "The Great Art of Knowing (2004) - David Gatten [384390463_456239586].mp4",
                 "The Great Art of Knowing | 2004",

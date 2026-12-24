@@ -2,12 +2,13 @@
 //! as a right one. So a match is only made when the title is one the film has gone by, the year
 //! agrees, and nothing else known speaks against it. Everything less is put to a person.
 
+use super::tmdb::Hit;
 use super::{Answer, Film, Lookup, Tmdb, Trouble};
 
 /// Goes up when this gets better, so what wasn't found is looked for again.
-pub(super) const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 2;
 
-/// How many films are looked at closely.
+/// How many films each way of searching adds to look at closely.
 const CANDIDATES: usize = 5;
 /// How many forms of a title are searched for.
 const SEARCHES: usize = 4;
@@ -22,37 +23,65 @@ pub fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
     if let Some((film, _)) = known.map_or(Ok(None), |id| tmdb.film(id))? {
         return Ok(Answer::Sure(Box::new(film)));
     }
-    let mut ids: Vec<u64> = Vec::new();
-    let titles = item_titles(&item.title).into_iter().map(|t| t.text).filter(|t| !item.is_name(t));
-    for title in titles.take(SEARCHES) {
-        let mut hits = tmdb.search(&title, item.year, true)?;
-        if hits.is_empty() && item.year.is_some() {
-            hits = tmdb.search(&title, None, true)?;
+    let titles: Vec<String> =
+        item_titles(&item.title).into_iter().map(|t| t.text).filter(|t| !item.is_name(t)).take(SEARCHES).collect();
+    let mut found: Vec<(Evidence, Film)> = Vec::new();
+    let mut seen: Vec<u64> = Vec::new();
+    // Each way looks further than the one before, and only when that didn't settle it.
+    for way in [Way::Year, Way::AnyYear, Way::PartOfTitle, Way::Director] {
+        let asked = match way {
+            Way::Year if item.year.is_none() => continue,
+            Way::Year | Way::AnyYear => titles.clone(),
+            Way::PartOfTitle => parts_of(&item.title, item.year.is_some()),
+            Way::Director => item.possible_directors(),
+        };
+        let mut hits = Vec::new();
+        for words in &asked {
+            hits.extend(match way {
+                Way::Year | Way::PartOfTitle => tmdb.search(words, item.year, true)?,
+                Way::AnyYear => tmdb.search(words, None, true)?,
+                Way::Director => tmdb.directed_by(words)?,
+            });
         }
-        // The ones from about the right year first, else a common title fills the list with others.
-        hits.sort_by_key(|(_, year)| !matches!((year, item.year), (Some(a), Some(b)) if a.abs_diff(b) <= 1));
-        ids.extend(
-            hits.into_iter().map(|(id, _)| id).take(CANDIDATES).filter(|id| !ids.contains(id)).collect::<Vec<_>>(),
-        );
-        if ids.len() >= CANDIDATES {
-            break;
+        for id in item.likeliest(hits, way, &mut seen) {
+            if let Some((film, titles)) = tmdb.film(id)? {
+                found.push((compare(item, &film, &titles), film));
+            }
+        }
+        if let Some(at) = sure(&found) {
+            return Ok(Answer::Sure(Box::new(found.swap_remove(at).1)));
         }
     }
-    let mut candidates = Vec::new();
-    for id in ids.into_iter().take(CANDIDATES) {
-        if let Some((film, titles)) = tmdb.film(id)? {
-            candidates.push((compare(item, &film, &titles), film));
-        }
-    }
-    Ok(decide(candidates))
+    Ok(unsure(found))
 }
 
-/// Whether one thing known about an item speaks for a film, against it, or neither.
+/// Ways to search for a film.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// By title among a year's films.
+    Year,
+    AnyYear,
+    /// By the title without its first or last words, for a word that's misspelled or isn't its.
+    PartOfTitle,
+    /// Among everything its director made.
+    Director,
+}
+
+/// How well one thing known about an item agrees with a film.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Says {
     No,
+    /// Off by more than it should be, and less than would settle it.
+    Doubtful,
     Nothing,
+    Nearly,
     Yes,
+}
+
+impl Says {
+    fn agrees(self) -> bool {
+        self >= Says::Nearly
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,84 +98,120 @@ enum Alike {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Evidence {
     title: Alike,
-    year: Says,
     director: Says,
+    year: Says,
     length: Says,
 }
 
 impl Evidence {
     fn is_sure(self) -> bool {
-        let Evidence { title, year, director, length } = self;
-        let agrees = director != Says::No && length != Says::No;
-        match (title, year) {
-            (Alike::Different, _) => false,
-            (Alike::Close, _) => year == Says::Yes && director == Says::Yes && length != Says::No,
-            // The director knows more than the length: there are cuts and copies with bits missing.
-            (_, Says::Yes) => director == Says::Yes || agrees,
-            (Alike::Both, Says::Nothing) => agrees && length == Says::Yes,
-            _ => director == Says::Yes && length == Says::Yes,
+        let Evidence { title, director, year, length } = self;
+        let is_fine = |s: Says| s >= Says::Nothing;
+        // The director knows more than the length: there are cuts and copies with bits missing.
+        let is_theirs = director.agrees();
+        match title {
+            Alike::Different => false,
+            Alike::Close => year.agrees() && is_theirs && is_fine(length),
+            _ if year.agrees() => is_theirs || (is_fine(director) && is_fine(length)),
+            _ if is_theirs && length.agrees() => true,
+            // To the minute, and a year that may be when it came out somewhere else.
+            _ if year == Says::Doubtful => is_fine(director) && length == Says::Yes,
+            Alike::Both => year == Says::Nothing && is_fine(director) && length.agrees(),
+            _ => false,
         }
     }
 
     /// Whether it's worth showing to someone.
     fn is_possible(self) -> bool {
-        let for_it = [self.year, self.director, self.length].into_iter().filter(|s| *s == Says::Yes).count();
-        match self.title {
-            Alike::Same | Alike::Both => self.year != Says::No || for_it > 0,
-            Alike::Close => for_it > 0,
-            Alike::Different => for_it > 1,
+        if self.director == Says::No && !(self.year.agrees() && self.length.agrees()) {
+            return false;
         }
+        let said = [self.year, self.director, self.length];
+        let known = said.iter().filter(|s| **s != Says::Nothing).count();
+        let agree = said.iter().filter(|s| s.agrees()).count();
+        match self.title {
+            Alike::Same | Alike::Both => self.year != Says::No || agree > 0,
+            // Someone wrong about the year is still likelier than another film like it by the same
+            // person.
+            Alike::Close => agree >= known.min(2) || (self.director.agrees() && self.year != Says::No),
+            Alike::Different => agree > 2,
+        }
+    }
+
+    /// Whether nothing speaks more for the other, and something speaks less.
+    fn beats(self, other: Evidence) -> bool {
+        let parts = |e: Evidence| [e.director, e.year, e.length];
+        let is_behind = self.title < other.title || parts(self).iter().zip(parts(other)).any(|(a, b)| *a < b);
+        self != other && !is_behind
     }
 }
 
-fn decide(mut candidates: Vec<(Evidence, Film)>) -> Answer {
+/// The one film it must be, if there is one. Of several that would do, it has to be better in
+/// some way and worse in none.
+fn sure(found: &[(Evidence, Film)]) -> Option<usize> {
+    let sure: Vec<usize> = (0..found.len()).filter(|&n| found[n].0.is_sure()).collect();
+    let is_best = |&&n: &&usize| sure.iter().all(|&other| other == n || found[n].0.beats(found[other].0));
+    sure.iter().find(is_best).copied()
+}
+
+fn unsure(mut found: Vec<(Evidence, Film)>) -> Answer {
     // Stable, so films as likely as each other stay in TMDB's order.
-    candidates.sort_by_key(|(evidence, _)| std::cmp::Reverse(*evidence));
-    let sure = candidates.iter().filter(|(e, _)| e.is_sure()).count();
-    let is_clear = candidates.len() < 2 || candidates[0].0 > candidates[1].0;
-    if sure == 1 || (sure > 1 && is_clear && candidates[0].0.is_sure()) {
-        return Answer::Sure(Box::new(candidates.swap_remove(0).1));
-    }
-    let possible: Vec<Film> = candidates.into_iter().filter(|(e, _)| e.is_possible()).map(|(_, film)| film).collect();
+    found.sort_by_key(|(evidence, _)| std::cmp::Reverse(*evidence));
+    let possible: Vec<Film> = found.into_iter().filter(|(e, _)| e.is_possible()).map(|(_, film)| film).collect();
     if possible.is_empty() { Answer::Nothing } else { Answer::Unsure(possible) }
 }
 
 fn compare(item: &Lookup, film: &Film, titles: &[String]) -> Evidence {
     let year = match (item.year, film.year()) {
-        // Festivals and countries differ by a year.
-        (Some(a), Some(b)) if a.abs_diff(b) <= 1 => Says::Yes,
-        (Some(_), Some(_)) => Says::No,
+        (Some(a), Some(b)) => match a.abs_diff(b) {
+            0 => Says::Yes,
+            // Festivals and countries differ by a year.
+            1 => Says::Nearly,
+            2 | 3 => Says::Doubtful,
+            _ => Says::No,
+        },
         _ => Says::Nothing,
     };
     let length = match film.minutes.map(f64::from) {
         Some(film) if !item.lengths.is_empty() => {
-            // A PAL transfer runs 4% short, and credits are sometimes cut.
-            let off = (film * 0.08).max(3.0).min(film * 0.5);
-            if item.lengths.iter().any(|l| (l - film).abs() <= off) { Says::Yes } else { Says::No }
+            let off = item.lengths.iter().map(|l| (l - film).abs()).fold(f64::INFINITY, f64::min);
+            // A PAL transfer runs 4% short, and credits are sometimes cut. Shorts are too often
+            // the same length for that to say much.
+            match off {
+                off if off <= 1.5 && film >= 40.0 => Says::Yes,
+                off if off <= (film * 0.08).max(3.0).min(film * 0.5) => Says::Nearly,
+                _ => Says::No,
+            }
         }
         _ => Says::Nothing,
     };
     let directors: Vec<&str> = film.people(super::Role::Director).collect();
-    let is_theirs = |d: &&str| item.directors.iter().any(|i| same_person(i, d)) || item.is_by(d);
-    let director = match (directors.is_empty(), directors.iter().any(is_theirs)) {
-        (false, true) => Says::Yes,
-        (false, false) if !item.directors.is_empty() => Says::No,
+    let is_theirs = |d: &&&str| item.directors.iter().any(|i| same_person(i, d)) || item.is_by(d);
+    let theirs: Vec<&str> = directors.iter().filter(is_theirs).copied().collect();
+    let director = match (directors.is_empty(), theirs.is_empty()) {
+        (false, false) => Says::Yes,
+        (false, true) if !item.directors.is_empty() => Says::No,
         _ => Says::Nothing,
     };
-    Evidence { title: compare_titles(&item.title, titles), year, director, length }
+    Evidence { title: compare_titles(&item.title, titles, &theirs), director, year, length }
 }
 
-fn compare_titles(item: &str, film: &[String]) -> Alike {
+/// `directors` are the film's that the item names too, whose names aren't part of its title:
+/// "Larry-Jordan Undertow".
+fn compare_titles(item: &str, film: &[String], directors: &[&str]) -> Alike {
     let theirs: Vec<String> = film.iter().map(|t| key(t)).filter(|k| !k.is_empty()).collect();
+    let mut ours: Vec<(String, bool)> = item_titles(item).into_iter().map(|t| (key(&t.text), t.is_whole)).collect();
+    let whole = ours[0].0.clone();
+    let names = directors.iter().flat_map(|d| name_keys(d)).filter(|n| whole.contains(n.as_str()));
+    ours.extend(names.map(|n| (whole.replacen(&n, "", 1), true)).collect::<Vec<_>>());
     let (mut best, mut same) = (Alike::Different, Vec::new());
-    for title in item_titles(item) {
-        let ours = key(&title.text);
+    for (ours, is_whole) in ours {
         let found = theirs.iter().map(|theirs| alike(&ours, theirs)).max().unwrap_or(Alike::Different);
         if found == Alike::Same {
             same.push(ours);
         }
         // Half of "Something - Else" can be all of another film's title.
-        best = best.max(if title.is_whole { found } else { found.min(Alike::Close) });
+        best = best.max(if is_whole { found } else { found.min(Alike::Close) });
     }
     // One that holds the other is the same name written twice.
     let are_two = |a: &String, b: &String| !a.contains(b.as_str()) && !b.contains(a.as_str());
@@ -156,23 +221,94 @@ fn compare_titles(item: &str, film: &[String]) -> Alike {
 impl Lookup {
     /// Whether a file's name or folder names this person: "Michael Snow - Wavelength".
     fn is_by(&self, person: &str) -> bool {
-        let mut names: Vec<&str> = person.split_whitespace().collect();
-        let forward = key(&names.concat());
-        if names.is_empty() || forward.chars().count() < if forward.is_ascii() { 7 } else { 3 } {
-            // Short names are in too many words.
-            return false;
-        }
-        // Chinese, Japanese and Korean names go either way round.
-        names.rotate_right(1);
-        let backward = key(&names.concat());
+        let names = name_keys(person);
         let texts = self.places.iter().chain([&self.title]);
-        texts.map(|t| key(t)).any(|t| t.contains(&forward) || t.contains(&backward))
+        texts.map(|t| key(t)).any(|t| names.iter().any(|n| t.contains(n.as_str())))
     }
 
     /// Whether a part of the title is only its director's name, so not worth searching for.
     fn is_name(&self, part: &str) -> bool {
         part != self.title && self.directors.iter().any(|d| same_person(d, part))
     }
+
+    /// Who could have made it, as far as its name says. Folders aren't asked about: what people
+    /// call theirs is nobody else's business.
+    fn possible_directors(&self) -> Vec<String> {
+        let mut names = self.directors.clone();
+        // "Marie Menken" in "Lights - Marie Menken", and "Larry-Jordan" before a title.
+        names.extend(item_titles(&self.title).into_iter().filter(|t| !t.is_whole).map(|t| t.text));
+        names.extend(self.title.split_whitespace().next().filter(|w| w.contains('-')).map(|w| w.replace('-', " ")));
+        let is_name = |n: &String| {
+            let words = n.split_whitespace().count();
+            (2..=4).contains(&words) && n.chars().all(|c| c.is_alphabetic() || " .'’-".contains(c))
+        };
+        names.retain(is_name);
+        names.truncate(3);
+        names
+    }
+
+    /// The hits to look at closely, the likeliest first, leaving out the ones in `seen`.
+    fn likeliest(&self, hits: Vec<Hit>, way: Way, seen: &mut Vec<u64>) -> Vec<u64> {
+        let titles = item_titles(&self.title);
+        let mut ranked: Vec<(bool, Alike, u64)> = Vec::new();
+        for hit in hits {
+            let is_near = matches!((hit.year, self.year), (Some(a), Some(b)) if a.abs_diff(b) <= 1);
+            let theirs = hit.titles.iter().map(|t| key(t));
+            let title = theirs.flat_map(|t| titles.iter().map(move |ours| alike(&key(&ours.text), &t))).max();
+            let title = title.unwrap_or(Alike::Different);
+            // The first search can know a name that isn't in the list. The wider ones only bring back
+            // films from the right time, or with a title like it.
+            let is_first = way == Way::Year || (way == Way::AnyYear && self.year.is_none());
+            let is_worth_it = is_first || is_near || title > Alike::Different;
+            if is_worth_it && !seen.contains(&hit.id) {
+                seen.push(hit.id);
+                ranked.push((is_near, title, hit.id));
+            }
+        }
+        ranked.sort_by_key(|(is_near, title, _)| std::cmp::Reverse((*title, *is_near)));
+        ranked.truncate(CANDIDATES);
+        ranked.into_iter().map(|(_, _, id)| id).collect()
+    }
+}
+
+/// A title without its first or last word or two. One word is only enough within a year.
+fn parts_of(title: &str, has_year: bool) -> Vec<String> {
+    let words: Vec<&str> = title.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).collect();
+    let mut out = Vec::new();
+    for cut in [1, 2] {
+        let left = words.len().saturating_sub(cut);
+        if left >= if has_year && cut == 1 { 1 } else { 2 } {
+            out.extend([words[cut..].join(" "), words[..left].join(" ")]);
+        }
+    }
+    out
+}
+
+/// The words of a name, without initials unless there's little else.
+fn name_parts(name: &str) -> Vec<String> {
+    let parts: Vec<String> = name.split([' ', '-', '.', ',']).map(letters).filter(|p| !p.is_empty()).collect();
+    let long: Vec<String> = parts.iter().filter(|p| p.chars().count() > 1 || !p.is_ascii()).cloned().collect();
+    if long.len() > 1 { long } else { parts }
+}
+
+/// A name as it can be found in a text, whichever way round: Chinese, Japanese and Korean ones go
+/// both ways. None for a short one, which is in too many words.
+fn name_keys(name: &str) -> Vec<String> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let long: Vec<&str> = words.iter().filter(|w| letters(w).chars().count() > 1 || !w.is_ascii()).copied().collect();
+    let mut out: Vec<String> = Vec::new();
+    for mut words in [words, long] {
+        for _ in 0..2 {
+            let found = letters(&words.concat());
+            if found.chars().count() >= if found.is_ascii() { 7 } else { 3 } && !out.contains(&found) {
+                out.push(found);
+            }
+            if !words.is_empty() {
+                words.rotate_right(1);
+            }
+        }
+    }
+    out
 }
 
 fn alike(a: &str, b: &str) -> Alike {
@@ -186,7 +322,7 @@ fn alike(a: &str, b: &str) -> Alike {
     let (short_len, long_len) = (short.chars().count(), long.chars().count());
     // "Alien" is in "Aliens vs. Predator", so what's held has to be most of it or long itself.
     let holds = long.contains(short) && (short_len * 2 >= long_len || short_len >= 12);
-    let nearly = long_len >= 6 && distance(short, long) * 8 <= long_len;
+    let nearly = long_len >= 6 && distance(short, long) * 7 <= long_len;
     if holds || nearly { Alike::Close } else { Alike::Different }
 }
 
@@ -206,15 +342,16 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Whether two names are one person's, whichever way round they're written.
+/// Whether two names are one person's, whichever way round they're written. A letter may differ in
+/// a long one: "Joaquím Jordà" is also "Joaquín Jordá".
 fn same_person(a: &str, b: &str) -> bool {
-    let parts = |name: &str| {
-        let mut parts: Vec<String> = name.split([' ', '-', '.', ',']).map(key).filter(|p| !p.is_empty()).collect();
+    let sorted = |name: &str| {
+        let mut parts = name_parts(name);
         parts.sort();
-        parts
+        parts.concat()
     };
-    let (a, b) = (parts(a), parts(b));
-    !a.is_empty() && (a == b || a.concat() == b.concat())
+    let (a, b) = (sorted(a), sorted(b));
+    !a.is_empty() && (a == b || (a.chars().count() >= 10 && distance(&a, &b) <= 1))
 }
 
 /// Letters and digits only, without case, accents or a leading article.
@@ -225,7 +362,12 @@ fn key(text: &str) -> String {
         .find_map(|article| lower.strip_prefix(article))
         .filter(|rest| rest.chars().any(char::is_alphanumeric))
         .unwrap_or(&lower);
-    bare.replace('&', "and").chars().filter(|c| c.is_alphanumeric()).map(plain).collect()
+    letters(&bare.replace('&', "and"))
+}
+
+/// Letters and digits only, without case or accents.
+fn letters(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).map(plain).collect()
 }
 
 /// A letter without its accent, for the ones film titles have.
@@ -291,6 +433,10 @@ fn item_titles(whole: &str) -> Vec<Title> {
             name.rsplit(separator).for_each(|part| add(part, false));
         }
     }
+    // "Larry-Jordan Undertow": spaces made into dashes, but not the one before the title.
+    if let Some((_, rest)) = whole.split_once(' ').filter(|(first, _)| first.contains('-')) {
+        add(rest, false);
+    }
     let is_latin = |w: &&str| w.chars().all(|c| !c.is_alphabetic() || (c as u32) < 0x250);
     let (latin, other): (Vec<&str>, Vec<&str>) = whole.split_whitespace().partition(is_latin);
     if !latin.is_empty() && !other.is_empty() {
@@ -354,7 +500,12 @@ mod tests {
     }
 
     fn answer(item: &Lookup, films: &[Film]) -> Answer {
-        decide(films.iter().map(|f| (compare(item, f, std::slice::from_ref(&f.title)), f.clone())).collect())
+        let found = films.iter().map(|f| (compare(item, f, std::slice::from_ref(&f.title)), f.clone()));
+        let mut found: Vec<_> = found.collect();
+        match super::sure(&found) {
+            Some(at) => Answer::Sure(Box::new(found.swap_remove(at).1)),
+            None => unsure(found),
+        }
     }
 
     /// The film it's sure of.
@@ -397,6 +548,76 @@ mod tests {
         assert_eq!(sure(&in_folder, &films), Some(1), "by the folder it's in");
         let other = [film(4, "Quite Another", 1996, 60, "X")];
         assert_eq!(answer(&item("Mahjong", Some(1996), &[121.0]), &other), Answer::Nothing);
+    }
+
+    #[test]
+    fn the_better_of_two_that_would_do_has_to_be_better_in_every_way() {
+        let cleaners = item("Cleaners", Some(2019), &[79.0]);
+        let (mine, other) = (film(1, "Cleaners", 2019, 79, "A B"), film(2, "The Cleaners", 2018, 85, "C D"));
+        assert_eq!(sure(&cleaners, &[other.clone(), mine]), Some(1));
+        // One's year is right, the other's director is.
+        let (a, b) = (film(1, "Cleaners", 2019, 90, "Someone Known"), film(2, "Cleaners", 2018, 79, "C D"));
+        let by = Lookup { directors: vec![], places: vec!["Cleaners by Someone Known".into()], ..cleaners.clone() };
+        assert_eq!(sure(&by, &[a, b]), None);
+    }
+
+    #[test]
+    fn a_year_that_is_a_little_off_needs_the_length_to_the_minute() {
+        let money = [film(1, "Bitter Money", 2018, 163, "Wang Bing")];
+        assert_eq!(sure(&item("Bitter Money", Some(2016), &[163.2]), &money), Some(1));
+        assert_eq!(sure(&item("Bitter Money", Some(2016), &[159.0]), &money), None);
+        assert_eq!(sure(&item("Bitter Money", Some(2012), &[163.2]), &money), None);
+        let short = [film(2, "Waltz", 2021, 7, "Someone")];
+        assert_eq!(sure(&item("Waltz", Some(2019), &[7.0]), &short), None, "many shorts are seven minutes");
+    }
+
+    #[test]
+    fn a_short_by_someone_else_is_not_it() {
+        let films = [film(1, "Untitled", 2023, 2, "Stijn Coninx")];
+        let mine = Lookup { directors: vec!["Park Kyujae".into()], ..item("untitled", Some(2023), &[2.3]) };
+        assert!(matches!(answer(&mine, &films), Answer::Unsure(_)));
+    }
+
+    #[test]
+    fn a_misspelled_title_by_the_right_director_is_worth_showing() {
+        let mine = Lookup { directors: vec!["Jesus Garay".into()], ..item("La Banyera", Some(1989), &[]) };
+        let films = [film(1, "La bañera", 1991, 90, "Jesús Garay"), film(2, "Manderley", 1981, 100, "Jesús Garay")];
+        let Answer::Unsure(offered) = answer(&mine, &films) else { panic!("the year is off") };
+        assert_eq!(offered.iter().map(|f| f.id).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_directors_name_is_not_part_of_the_title() {
+        let undertow = [film(1, "Undertow", 1955, 10, "Larry Jordan")];
+        assert_eq!(sure(&item("Larry-Jordan Undertow", Some(1955), &[9.6]), &undertow), Some(1));
+        let also = [film(1, "Undertow", 1955, 7, "Lawrence Jordan")];
+        assert!(matches!(answer(&item("Larry-Jordan Undertow", Some(1955), &[9.6]), &also), Answer::Unsure(_)));
+        let lights = [film(2, "Lights", 1966, 6, "Marie Menken")];
+        assert_eq!(sure(&item("Lights - Marie Menken", Some(1966), &[6.2]), &lights), Some(2));
+        assert_eq!(item("Lights - Marie Menken", None, &[]).possible_directors(), ["Marie Menken"]);
+        assert_eq!(item("Larry-Jordan Undertow", None, &[]).possible_directors(), ["Larry Jordan"]);
+        assert_eq!(item("Taipei Story", None, &[]).possible_directors(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_film_is_found_among_its_directors_when_searching_for_it_does_not() {
+        let films = r#"{"crew":[{"id":5,"job":"Producer","title":"Happy-End","release_date":"1996-01-01"},
+            {"id":6,"job":"Director","title":"Outer Space","release_date":"1999-01-01"},
+            {"id":7,"job":"Director","title":"Happy-End","release_date":"1996-01-01"}]}"#;
+        let server = Server::start(vec![
+            ("/search/movie", 200, r#"{"results":[]}"#.into()),
+            (
+                "/search/person?query=Peter%20Tscherkassky",
+                200,
+                r#"{"results":[{"id":3,"known_for_department":"Directing"}]}"#.into(),
+            ),
+            ("/person/3/movie_credits", 200, films.into()),
+            ("/movie/7", 200, film_json(7, "Happy-End", "Happy-End", "1996-01-01", 11, "Peter Tscherkassky")),
+        ]);
+        let mine = item("Peter Tscherkassky - Happy-End", Some(1996), &[10.5]);
+        let Ok(Answer::Sure(film)) = look_up(&server.client("k"), &mine) else { panic!("it's his") };
+        assert_eq!(film.id, 7);
+        assert!(!server.asked.lock().unwrap().iter().any(|a| a.contains("/movie/6") || a.contains("/movie/5")));
     }
 
     #[test]
@@ -456,7 +677,8 @@ mod tests {
         assert!(same_person("Jang Joon-Hwan", "Joon-hwan Jang") && !same_person("Jang Joon-Hwan", "Jang Hoon"));
         let is_by = |place: &str, person| Lookup { places: vec![place.into()], ..item("x", None, &[]) }.is_by(person);
         assert!(is_by("Oxhide.2005.Liu.Jiayin.VOSTFR.1080p", "Jiayin Liu"));
-        assert!(is_by("Swain 1950 dir Gregory Markopoulos", "Gregory Markopoulos"));
+        assert!(is_by("Swain 1950 dir Gregory Markopoulos", "Gregory J. Markopoulos"));
+        assert!(same_person("Joaquím Jordà", "Joaquín Jordá") && !same_person("John Ford", "John Cord"));
         assert!(!is_by("The Liang Family", "Li An") && !is_by("Oxhide", "Jiayin Liu"));
     }
 

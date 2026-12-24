@@ -25,7 +25,8 @@ cargo run --release -p veta
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
   makes a new one.
 - **Films** can be looked up on [TMDB](https://www.themoviedb.org) for posters, directors, casts and
-  more. It's off until you turn it on, and sends TMDB only titles, years and IMDb IDs. The ones Veta
+  more. It's off until you turn it on, and sends TMDB only titles, directors,
+  years and IMDb IDs. The ones Veta
   isn't sure about wait under *Films to check*.
 - **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
   Ctrl+O opens the file, Escape goes back.

@@ -64,21 +64,30 @@ after five months, and is thrown away after six, which is as long as TMDB's term
 A wrong match looks as sure as a right one, so one is only made when nothing known speaks against
 it. Titles are compared with every name TMDB has for the film. Besides the title, four things count:
 
-- the year, give or take one
+- the year, give or take one. TMDB's is taken from the first showing anywhere, since its own date is
+  often a cinema release a year or two after the festival people date a film by
 - the length, of each file and of all of them together, since some films come in reels
 - the director, from the file's name, or named anywhere in it or in the folders around it
 - an IMDb or TMDB ID in the file, which settles it
 
-The same title and year are enough if the length and director don't disagree. A title that's only
-close, or half of one ("Someone - Title"), needs the director too. Anything less is shown to a
-person under *Films to check*. What a person chose is never changed, unless TMDB drops the film.
+The same title and year are enough if the length and director don't disagree. A year two or three off
+needs a feature's length to the minute. A title that's only close, or half of one ("Someone -
+Title"), needs the director too. When several films would do, one has to be better in some way and
+worse in none. Anything less is shown to a person under *Films to check*. What a person chose is never changed, unless TMDB drops the film.
+
+It searches in widening steps, stopping once it's sure: by title and year, by title alone, by the
+title without its first or last words, and through everything the director made.
+
+On a library of 156 films, mostly arthouse, foreign and shorts, this matched 146 in December 2026, all
+of them right as far as could be told by reading the list, left 9 to check and didn't find 1.
 
 Ones that weren't found are looked for again after a month, or as soon as their title, year,
 director or IDs change. Raise `matching::VERSION` when matching gets better, and they're all tried
 again.
 
 **Privacy.** Nothing goes online until someone says so, in the offer above their films or in
-settings. TMDB is sent titles, years and IMDb IDs.
+settings. TMDB is sent titles, directors, years and IMDb IDs. Folder names are used to compare, and
+never sent.
 
 **The key.** TMDB wants one with every request. Official builds are made with Veta's, from
 `VETA_TMDB_KEY` when it's compiled, so it isn't in the source. It can still be dug out of the app,
