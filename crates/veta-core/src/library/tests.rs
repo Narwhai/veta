@@ -362,6 +362,62 @@ fn a_backup_is_made_a_day_with_a_copy_anything_can_read() {
 }
 
 #[test]
+fn a_library_from_the_first_version_is_copied_then_upgraded() {
+    let place = Place::new();
+    fs::create_dir_all(place.path("data")).unwrap();
+    let db = Connection::open(place.path("data/library.db")).unwrap();
+    db.execute_batch(schema::V1).unwrap();
+    for name in ["One", "Two"] {
+        let view = View::new(name, []);
+        db.execute(
+            "INSERT INTO views(id, body) VALUES (?,?)",
+            params![view.id.0.to_string(), serde_json::to_string(&view).unwrap()],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let mut library = place.open();
+    let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&library), ["One", "Two"]);
+    let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-2")).expect("a copy");
+    let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, 1);
+
+    let second = library.views()[1].id;
+    library.order_views(&[second]).unwrap();
+    library.save_view(View::new("Three", [])).unwrap();
+    drop(library);
+    assert_eq!(names(&place.open()), ["Two", "One", "Three"]);
+}
+
+#[test]
+fn a_book_has_a_cover_that_is_read_once() {
+    let place = Place::new();
+    place.book("books/a.epub", "A", "X", "");
+    let library = place.library();
+    let file = library.items()[0].main_file().unwrap();
+    assert_eq!(library.artwork().unwrap().get(file).unwrap(), None, "it has no cover");
+    library.cache.execute("UPDATE artwork SET image = x'00'", []).unwrap();
+    assert_eq!(library.artwork().unwrap().get(file).unwrap(), Some(vec![0]), "it isn't looked for again");
+}
+
+#[test]
+fn values_in_use_are_offered_most_used_first() {
+    let place = Place::new();
+    for (title, tags) in [("A", ["SF", "Horror"]), ("B", ["sf", "Drama"])] {
+        let extra = tags.map(|t| format!("<dc:subject>{t}</dc:subject>")).concat();
+        place.book(&format!("books/{title}.epub"), title, "X", &extra);
+    }
+    let mut library = place.library();
+    assert_eq!(library.choices(&id::GENRE.into()), ["SF", "Drama", "Horror"]);
+    let item = library.items()[0].id;
+    library.set(item, &id::STATUS.into(), &["finished".into()]).unwrap();
+    assert_eq!(library.choices(&id::STATUS.into()), ["finished", "Dropped", "In progress", "Planned"]);
+    assert!(library.choices(&id::RATING.into()).is_empty());
+}
+
+#[test]
 fn a_library_from_a_newer_version_is_left_alone() {
     let place = Place::new();
     drop(place.library());

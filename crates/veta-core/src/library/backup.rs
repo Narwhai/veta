@@ -25,12 +25,7 @@ impl Backup {
         if target.exists() {
             return Ok(None);
         }
-        fs::create_dir_all(&dir)?;
-        let partial = dir.join(format!("partial-{}", std::process::id()));
-        let _ = fs::remove_file(&partial);
-        // This includes what's still in the write-ahead log.
-        db.execute("VACUUM INTO ?", [partial.to_str().ok_or("The library's folder isn't valid text.")?])?;
-        fs::rename(&partial, &target)?;
+        copy(db, &dir, &target)?;
         let mut copies: Vec<PathBuf> = fs::read_dir(&dir)?
             .filter_map(|e| Some(e.ok()?.path()))
             .filter(|p| {
@@ -49,6 +44,23 @@ impl Backup {
         fs::rename(partial, self.dir.join("library.json"))?;
         Ok(())
     }
+}
+
+/// Copies the database before its tables change, whether or not it has been copied today. These
+/// aren't cleared away.
+pub(super) fn before_upgrade(db: &Connection, dir: &Path, version: i64) -> Result<()> {
+    let dir = dir.join("backups");
+    copy(db, &dir, &dir.join(format!("before-version-{version}-{}.db", unix_now())))
+}
+
+/// Writes the copy whole or not at all.
+fn copy(db: &Connection, dir: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let partial = dir.join(format!("partial-{}", std::process::id()));
+    let _ = fs::remove_file(&partial);
+    // This includes what's still in the write-ahead log.
+    db.execute("VACUUM INTO ?", [partial.to_str().ok_or("The library's folder isn't valid text.")?])?;
+    Ok(fs::rename(&partial, target)?)
 }
 
 impl Library {

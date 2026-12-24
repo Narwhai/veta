@@ -101,7 +101,15 @@ pub struct Property {
     pub types: Vec<ItemType>,
 }
 
+/// What someone would do with a book or a film, offered before any is in use.
+const STATUSES: [&str; 4] = ["Planned", "In progress", "Finished", "Dropped"];
+
 impl Property {
+    /// Values worth offering whether or not anything has them.
+    pub fn suggestions(&self) -> &'static [&'static str] {
+        if self.id.as_str() == id::STATUS { &STATUSES } else { &[] }
+    }
+
     pub fn applies_to(&self, t: ItemType) -> bool {
         self.types.is_empty() || self.types.contains(&t)
     }

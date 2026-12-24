@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 blake3 = "1.8.9"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 rbook = { version = "0.7.13", default-features = false }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }

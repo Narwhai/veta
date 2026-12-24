@@ -4,6 +4,7 @@
 //! typed, and their views. What reading the files gives is in `cache.db`, which can be deleted.
 
 mod apply;
+mod artwork;
 mod backup;
 mod schema;
 #[cfg(test)]
@@ -18,11 +19,12 @@ use uuid::Uuid;
 use crate::extract;
 use crate::item::{File, FileId, Item, ItemId, Metadata, Parts};
 use crate::property::{Catalog, ItemType, Origin, Property, PropertyId};
-use crate::query::View;
+use crate::query::{View, ViewId};
 use crate::scan::{Fingerprint, Known, Stamp};
 use crate::value::{Kind, text_key};
 
 pub use apply::Report;
+pub use artwork::Artwork;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -45,6 +47,8 @@ impl Root {
 }
 
 pub struct Library {
+    /// Where it's kept, unless it's in memory.
+    dir: Option<PathBuf>,
     db: Connection,
     cache: Connection,
     catalog: Catalog,
@@ -59,9 +63,8 @@ impl Library {
     pub fn open(dir: &Path) -> Result<(Library, Vec<String>)> {
         std::fs::create_dir_all(dir)?;
         let (db, saved) = schema::open(dir)?;
-        let mut library = Library::load(db, schema::open_cache(Some(dir))?)?;
-        let mut warnings = std::mem::take(&mut library.1);
-        let library = library.0;
+        let (mut library, mut warnings) = Library::load(db, schema::open_cache(Some(dir))?)?;
+        library.dir = Some(dir.to_owned());
         if let Some(backup) = saved
             && let Err(e) = backup.export(&library)
         {
@@ -78,8 +81,15 @@ impl Library {
     }
 
     fn load(db: Connection, cache: Connection) -> Result<(Library, Vec<String>)> {
-        let mut library =
-            Library { db, cache, catalog: Catalog::default(), roots: Vec::new(), items: Vec::new(), views: Vec::new() };
+        let mut library = Library {
+            dir: None,
+            db,
+            cache,
+            catalog: Catalog::default(),
+            roots: Vec::new(),
+            items: Vec::new(),
+            views: Vec::new(),
+        };
         library.reload()?;
         let (views, warnings) = read_views(&library.db)?;
         library.views = views;
@@ -105,6 +115,29 @@ impl Library {
 
     pub fn views(&self) -> &[View] {
         &self.views
+    }
+
+    /// The values a property has across the library, the most used first, with the ones worth
+    /// offering anyway after them. Empty for kinds whose values are rarely reused.
+    pub fn choices(&self, property: &PropertyId) -> Vec<String> {
+        let Some(property) = self.catalog.get(property).filter(|p| matches!(p.kind, Kind::Text | Kind::List)) else {
+            return Vec::new();
+        };
+        let mut used: HashMap<String, (usize, &str)> = HashMap::new();
+        for value in self.items.iter().flat_map(|i| i.value(property.id.as_str()).texts()) {
+            used.entry(text_key(value)).or_insert((0, value)).0 += 1;
+        }
+        for value in property.suggestions() {
+            used.entry(text_key(value)).or_insert((0, value));
+        }
+        let mut used: Vec<(usize, &str)> = used.into_values().collect();
+        used.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::value::natural(&text_key(a.1), &text_key(b.1))));
+        used.into_iter().map(|(_, v)| v.to_owned()).collect()
+    }
+
+    /// Opens the store of covers and stills. Each thread that uses it needs its own.
+    pub fn artwork(&self) -> Result<Artwork> {
+        Artwork::open(self.dir.as_deref())
     }
 
     /// Reads folders, properties and items again.
@@ -164,6 +197,7 @@ impl Library {
             let file = File {
                 id: FileId(row.get(3)?),
                 path: roots[&RootId(row.get(4)?)].join(&relative),
+                content: Fingerprint(row.get(8)?),
                 size: row.get::<_, i64>(6)? as u64,
                 missing_since: row.get(7)?,
             };
@@ -456,7 +490,21 @@ impl Library {
         Ok(())
     }
 
-    pub fn delete_view(&mut self, id: crate::query::ViewId) -> Result<()> {
+    /// Puts the views in this order. Ones left out go last.
+    pub fn order_views(&mut self, order: &[ViewId]) -> Result<()> {
+        let place = |v: &View| order.iter().position(|id| *id == v.id).unwrap_or(order.len());
+        let mut views = self.views.clone();
+        views.sort_by_key(place);
+        let tx = self.begin()?;
+        for (n, view) in views.iter().enumerate() {
+            tx.execute("UPDATE views SET position = ? WHERE id = ?", params![n as i64, view.id.0.to_string()])?;
+        }
+        tx.commit()?;
+        self.views = views;
+        Ok(())
+    }
+
+    pub fn delete_view(&mut self, id: ViewId) -> Result<()> {
         self.db.execute("DELETE FROM views WHERE id = ?", [id.0.to_string()])?;
         self.views.retain(|v| v.id != id);
         Ok(())
@@ -504,7 +552,7 @@ fn read_catalog(db: &Connection) -> Result<Catalog> {
 
 /// The views that can be read, and a line for each that can't. Those stay in the database.
 fn read_views(db: &Connection) -> Result<(Vec<View>, Vec<String>)> {
-    let mut stmt = db.prepare("SELECT body FROM views ORDER BY rowid")?;
+    let mut stmt = db.prepare("SELECT body FROM views ORDER BY position, rowid")?;
     let (mut views, mut warnings) = (Vec::new(), Vec::new());
     for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
         match serde_json::from_str(&body?) {
@@ -517,7 +565,8 @@ fn read_views(db: &Connection) -> Result<(Vec<View>, Vec<String>)> {
 
 fn write_view(db: &Connection, view: &View) -> Result<()> {
     db.execute(
-        "INSERT INTO views(id, body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body = excluded.body",
+        "INSERT INTO views(id, body, position) VALUES (?,?, (SELECT coalesce(max(position), -1) + 1 FROM views))
+         ON CONFLICT(id) DO UPDATE SET body = excluded.body",
         params![view.id.0.to_string(), serde_json::to_string(view)?],
     )?;
     Ok(())

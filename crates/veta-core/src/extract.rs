@@ -1,5 +1,6 @@
 //! What files say about themselves: their metadata, and what can be guessed from their names.
 
+pub(crate) mod artwork;
 mod epub;
 mod language;
 mod name;

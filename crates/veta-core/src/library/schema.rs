@@ -4,14 +4,14 @@ use std::path::Path;
 
 use rusqlite::{Connection, TransactionBehavior};
 
-use super::backup::Backup;
+use super::backup::{self, Backup};
 use super::{Error, Result, write_view};
 use crate::property::ItemType;
 use crate::query::View;
 
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
-const V1: &str = "
+pub(super) const V1: &str = "
 -- A removed folder stays, inactive, with its files: nothing typed is lost with it.
 CREATE TABLE roots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,6 +58,11 @@ CREATE TABLE views (
 );
 PRAGMA user_version = 1;";
 
+const V2: &str = "
+ALTER TABLE views ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+UPDATE views SET position = rowid;
+PRAGMA user_version = 2;";
+
 /// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
 /// back for the JSON copy that goes with it.
 pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
@@ -65,10 +70,10 @@ pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let backup = match version {
-        0 => None,
-        _ => Backup::today(&db, dir)?,
-    };
+    if (1..VERSION).contains(&version) {
+        backup::before_upgrade(&db, dir, VERSION)?;
+    }
+    let backup = if version == 0 { None } else { Backup::today(&db, dir)? };
     prepare(&mut db)?;
     Ok((db, backup))
 }
@@ -78,17 +83,18 @@ pub(super) fn prepare(db: &mut Connection) -> Result<()> {
     db.execute_batch("PRAGMA foreign_keys = ON;")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    match version {
-        0 => {
-            tx.execute_batch(V1)?;
-            for (name, types) in
-                [("Everything", vec![]), ("Books", vec![ItemType::Book]), ("Movies", vec![ItemType::Movie])]
-            {
-                write_view(&tx, &View::new(name, types))?;
-            }
+    if version > VERSION {
+        return Err("This library needs a newer version of Veta.".into());
+    }
+    for step in [V1, V2].iter().skip(version as usize) {
+        tx.execute_batch(step)?;
+    }
+    if version == 0 {
+        for (name, types) in
+            [("Everything", vec![]), ("Books", vec![ItemType::Book]), ("Movies", vec![ItemType::Movie])]
+        {
+            write_view(&tx, &View::new(name, types))?;
         }
-        VERSION => {}
-        _ => return Err("This library needs a newer version of Veta.".into()),
     }
     tx.commit()?;
     Ok(())
@@ -105,7 +111,12 @@ pub(super) fn open_cache(dir: Option<&Path>) -> Result<Connection> {
                  version INTEGER NOT NULL,
                  meta TEXT,
                  error TEXT
-             ) WITHOUT ROWID;",
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS artwork (
+                 fingerprint BLOB PRIMARY KEY,
+                 version INTEGER NOT NULL,
+                 image BLOB
+             );",
         )?;
         db.query_row(
             "SELECT count(fingerprint) + count(version) + count(meta) + count(error) FROM readings",

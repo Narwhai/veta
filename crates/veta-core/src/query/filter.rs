@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::item::Item;
-use crate::property::{Catalog, PropertyId};
+use crate::property::{Catalog, Property, PropertyId};
 use crate::value::{Kind, Value, text_key};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +26,10 @@ impl Conjunction {
             Conjunction::Or => "Any of the following are true",
             Conjunction::Not => "None of the following are true",
         }
+    }
+
+    pub fn from_label(label: &str) -> Option<Conjunction> {
+        Conjunction::ALL.into_iter().find(|c| c.label() == label)
     }
 }
 
@@ -89,6 +93,10 @@ impl Operator {
         }
     }
 
+    pub fn from_label(kind: Kind, label: &str) -> Option<Operator> {
+        Operator::for_kind(kind).iter().copied().find(|o| o.label(kind) == label)
+    }
+
     /// Whether it compares against a value someone types.
     pub fn takes_value(self) -> bool {
         !matches!(self, Operator::IsEmpty | Operator::IsNotEmpty)
@@ -109,6 +117,31 @@ pub struct Condition {
 }
 
 impl Condition {
+    /// A condition on `property` that waits for its value.
+    pub fn new(property: &Property) -> Condition {
+        Condition { property: property.id.clone(), op: Operator::for_kind(property.kind)[0], value: String::new() }
+    }
+
+    /// Switches the property, keeping the operator when the new kind offers it.
+    pub fn set_property(&mut self, property: &Property) {
+        let ops = Operator::for_kind(property.kind);
+        if !ops.contains(&self.op) {
+            self.op = ops[0];
+        }
+        self.property = property.id.clone();
+    }
+
+    /// One line, such as "Year ≥ 2000".
+    fn summary(&self, catalog: &Catalog) -> String {
+        let Some(property) = catalog.get(&self.property) else { return "a deleted property".into() };
+        let start = format!("{} {}", property.name, self.op.label(property.kind));
+        match self.value.trim() {
+            _ if !self.op.takes_value() => start,
+            "" => format!("{start} …"),
+            v => format!("{start} {v}"),
+        }
+    }
+
     /// Whether it's complete enough to filter by. One still waiting for its value, or on a
     /// property that no longer exists, matches everything.
     fn is_active(&self, catalog: &Catalog) -> bool {
@@ -227,6 +260,59 @@ impl Group {
             Conjunction::Or => active.any(|n| n.matches(catalog, item)),
             Conjunction::Not => !active.any(|n| n.matches(catalog, item)),
         }
+    }
+
+    /// The group as one line, such as "Year ≥ 2000 and (Genre has Jazz or …)".
+    pub fn summary(&self, catalog: &Catalog) -> String {
+        let parts: Vec<String> = self
+            .children
+            .iter()
+            .map(|n| match n {
+                Node::Condition(c) => c.summary(catalog),
+                Node::Group(g) => format!("({})", g.summary(catalog)),
+            })
+            .collect();
+        match self.conjunction {
+            Conjunction::And => parts.join(" and "),
+            Conjunction::Or => parts.join(" or "),
+            Conjunction::Not => format!("not ({})", parts.join(" or ")),
+        }
+    }
+
+    /// Conditions in this group and every group inside it.
+    pub fn condition_count(&self) -> usize {
+        let count = |n: &Node| match n {
+            Node::Condition(_) => 1,
+            Node::Group(g) => g.condition_count(),
+        };
+        self.children.iter().map(count).sum()
+    }
+
+    /// The node at `path`, each step an index into a group's children.
+    pub fn node_mut(&mut self, path: &[usize]) -> Option<&mut Node> {
+        let (&first, rest) = path.split_first()?;
+        match (self.children.get_mut(first)?, rest) {
+            (node, []) => Some(node),
+            (Node::Group(g), rest) => g.node_mut(rest),
+            (Node::Condition(_), _) => None,
+        }
+    }
+
+    /// The group at `path`, this one when it's empty.
+    pub fn group_mut(&mut self, path: &[usize]) -> Option<&mut Group> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        match self.node_mut(path)? {
+            Node::Group(g) => Some(g),
+            Node::Condition(_) => None,
+        }
+    }
+
+    pub fn remove(&mut self, path: &[usize]) -> Option<Node> {
+        let (&last, parent) = path.split_last()?;
+        let group = self.group_mut(parent)?;
+        (last < group.children.len()).then(|| group.children.remove(last))
     }
 
     pub fn uses(&self, property: &PropertyId) -> bool {

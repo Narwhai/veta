@@ -1,7 +1,7 @@
 //! A view's settings, and evaluating one over the library: filter, sort, then group.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -75,6 +75,12 @@ pub struct View {
     /// What a table shows after the title.
     #[serde(default)]
     pub columns: Vec<PropertyId>,
+    /// Widths someone dragged columns to, in points. The rest size themselves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<PropertyId, f32>,
+    /// How wide a grid's cards aim to be, in points. `None` follows the app's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_size: Option<f32>,
 }
 
 impl View {
@@ -95,7 +101,14 @@ impl View {
             sorts: Vec::new(),
             group_by: None,
             columns: columns.into_iter().map(PropertyId::from).collect(),
+            widths: BTreeMap::new(),
+            card_size: None,
         }
+    }
+
+    /// The same view again, as a new one.
+    pub fn duplicate(&self, name: impl Into<String>) -> View {
+        View { id: ViewId(Uuid::now_v7()), name: name.into(), ..self.clone() }
     }
 
     pub fn uses(&self, property: &PropertyId) -> bool {
@@ -286,6 +299,26 @@ mod tests {
         assert_eq!(filtered(conditions).len(), 4);
         let Node::Condition(c) = cond("year", Operator::Gt, "19x") else { unreachable!() };
         assert!(c.is_invalid(&Catalog::default()));
+    }
+
+    #[test]
+    fn a_filter_is_edited_by_path() {
+        let catalog = Catalog::default();
+        let year = catalog.find("year").unwrap();
+        let mut root = Group { children: vec![cond("genre", Operator::Has, "SF")], ..Group::default() };
+        root.children.push(Node::Group(Group {
+            conjunction: Conjunction::Or,
+            children: vec![Node::Condition(Condition::new(year))],
+        }));
+        let Some(Node::Condition(c)) = root.node_mut(&[1, 0]) else { panic!("a condition") };
+        assert_eq!((c.op, c.value.as_str()), (Operator::Is, ""));
+        (c.op, c.value) = (Operator::Ge, "2000".into());
+        assert_eq!((root.summary(&catalog).as_str(), root.condition_count()), ("Genre has SF and (Year ≥ 2000)", 2));
+        let Some(Node::Condition(c)) = root.node_mut(&[1, 0]) else { panic!("a condition") };
+        c.set_property(catalog.find("Author").unwrap());
+        assert_eq!(c.op, Operator::Has, "a list has no ≥");
+        assert!(root.group_mut(&[0]).is_none() && root.remove(&[4]).is_none());
+        assert!(root.remove(&[1, 0]).is_some() && root.group_mut(&[1]).unwrap().children.is_empty());
     }
 
     #[test]

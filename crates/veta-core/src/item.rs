@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::property::{Catalog, ItemType, PropertyId, id};
+use crate::scan::Fingerprint;
 use crate::value::{Value, natural, text_key};
 
 /// Values as stored, by property. What reading a file or its name gives.
@@ -41,6 +42,8 @@ pub struct FileId(pub(crate) i64);
 pub struct File {
     pub id: FileId,
     pub path: PathBuf,
+    /// What's in it, for finding its artwork.
+    pub content: Fingerprint,
     pub size: u64,
     /// When a scan first didn't find it, in seconds since the Unix epoch. A file in a folder
     /// that can't be reached isn't missing.
@@ -71,6 +74,8 @@ pub struct Item {
     /// hides what the file says.
     pub edited: Vec<PropertyId>,
     values: HashMap<PropertyId, (Source, Value)>,
+    /// What the edited ones would be without the edit.
+    unedited: HashMap<PropertyId, (Source, Value)>,
 }
 
 /// What an item is resolved from.
@@ -88,37 +93,34 @@ impl Item {
     /// Files that are there come before missing ones.
     pub(crate) fn resolve(catalog: &Catalog, mut parts: Parts) -> Item {
         parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
+        let files: Vec<File> = parts.files.iter().map(|(f, _, _)| f.clone()).collect();
+        let computed = computed(&files, parts.item_type, parts.added);
+        let said = parts.files.iter().map(|(_, meta, _)| (Source::File, meta));
+        let named = parts.files.iter().map(|(_, _, name)| (Source::Name, name));
         let mut values: HashMap<PropertyId, (Source, Value)> = HashMap::new();
-        let mut take = |source: Source, id: &PropertyId, stored: &[String]| {
-            let Some(property) = catalog.get(id) else { return };
-            if values.contains_key(id) {
-                return;
+        for (source, meta) in said.chain(named).chain([(Source::Computed, &computed)]) {
+            for (id, stored) in meta {
+                let Some(property) = catalog.get(id).filter(|_| !values.contains_key(id)) else { continue };
+                let value = property.kind.read(stored);
+                if !value.is_none() {
+                    values.insert(id.clone(), (source, value));
+                }
             }
-            let value = property.kind.read(stored);
-            // An edit counts even when it's empty: it hides the sources after it.
-            if source == Source::Edit || !value.is_none() {
-                values.insert(id.clone(), (source, value));
-            }
-        };
+        }
+        let mut unedited = HashMap::new();
         for (id, stored) in &parts.edits {
-            take(Source::Edit, id, stored);
-        }
-        for (_, meta, _) in &parts.files {
-            meta.iter().for_each(|(id, stored)| take(Source::File, id, stored));
-        }
-        for (_, _, name) in &parts.files {
-            name.iter().for_each(|(id, stored)| take(Source::Name, id, stored));
-        }
-        let files: Vec<File> = parts.files.into_iter().map(|(f, _, _)| f).collect();
-        for (id, stored) in computed(&files, parts.item_type, parts.added) {
-            take(Source::Computed, &id, &stored);
+            let Some(property) = catalog.get(id) else { continue };
+            // An edit counts even when it's empty: it hides what was there.
+            if let Some(old) = values.insert(id.clone(), (Source::Edit, property.kind.read(stored))) {
+                unedited.insert(id.clone(), old);
+            }
         }
         // A book has a publication date and a movie a year; either answers for the other's.
         if let Some((source, Value::Date(d))) = values.get(id::PUBLISHED).cloned() {
             values.entry(id::YEAR.into()).or_insert((source, Value::Number(f64::from(d.year()))));
         }
         let edited = parts.edits.into_iter().map(|(id, _)| id).collect();
-        Item { id: parts.id, item_type: parts.item_type, added: parts.added, files, edited, values }
+        Item { id: parts.id, item_type: parts.item_type, added: parts.added, files, edited, values, unedited }
     }
 
     pub fn value(&self, id: &str) -> &Value {
@@ -129,12 +131,22 @@ impl Item {
         self.values.get(id).map(|(s, _)| *s)
     }
 
+    /// What an edited property goes back to without the edit, if anything.
+    pub fn unedited(&self, id: &str) -> Option<(Source, &Value)> {
+        self.unedited.get(id).map(|(s, v)| (*s, v))
+    }
+
     /// Its title, else its first file's name.
     pub fn title(&self) -> &str {
         match self.value(id::TITLE) {
             Value::Text(s) => s,
             _ => self.files.first().and_then(|f| f.path.file_stem()?.to_str()).unwrap_or("Untitled"),
         }
+    }
+
+    /// The file to open and to take artwork from: the first that was there at the last scan.
+    pub fn main_file(&self) -> Option<&File> {
+        self.files.first()
     }
 
     /// Whether any of its files was there at the last scan.
@@ -195,7 +207,13 @@ pub(crate) mod tests {
     pub(crate) fn item(item_type: ItemType, values: &[(&str, &[&str])]) -> Item {
         let stored = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let meta: Metadata = values.iter().map(|(id, v)| ((*id).into(), stored(v))).collect();
-        let file = File { id: FileId(1), path: "/m/file.epub".into(), size: 10, missing_since: None };
+        let file = File {
+            id: FileId(1),
+            path: "/m/file.epub".into(),
+            content: Fingerprint([0; 32]),
+            size: 10,
+            missing_since: None,
+        };
         let parts =
             Parts { id: ItemId::new(), item_type, added: 0, files: vec![(file, meta, Metadata::new())], edits: vec![] };
         Item::resolve(&Catalog::default(), parts)
@@ -206,8 +224,13 @@ pub(crate) mod tests {
         let meta = |pairs: &[(&str, &str)]| -> Metadata {
             pairs.iter().map(|(id, v)| ((*id).into(), vec![v.to_string()])).collect()
         };
-        let file =
-            |n, missing_since| File { id: FileId(n), path: format!("/m/{n}.mkv").into(), size: 5, missing_since };
+        let file = |n, missing_since| File {
+            id: FileId(n),
+            path: format!("/m/{n}.mkv").into(),
+            content: Fingerprint([0; 32]),
+            size: 5,
+            missing_since,
+        };
         let parts = Parts {
             id: ItemId::new(),
             item_type: ItemType::Movie,
@@ -229,6 +252,8 @@ pub(crate) mod tests {
             (&Value::None, Some(Source::Edit)),
             "hidden by an empty edit"
         );
+        assert_eq!(item.unedited("genre"), Some((Source::File, &Value::List(vec!["Drama".into()]))));
+        assert_eq!((item.unedited("year"), item.unedited("rating")), (None, None));
         assert_eq!((item.value("year"), item.source("year")), (&Value::Number(1972.0), Some(Source::Name)));
         assert_eq!(item.value("resolution"), &Value::Text("2160p".into()), "a missing file still fills gaps");
         assert_eq!(item.value("size"), &Value::Number(10.0));
