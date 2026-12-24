@@ -1,0 +1,12 @@
+//! Veta's library, with no user interface: folders scanned into items, their properties, and
+//! views over them. See `docs/design.md` for how it fits together and why.
+
+pub mod extract;
+pub mod item;
+mod library;
+pub mod property;
+pub mod query;
+pub mod scan;
+pub mod value;
+
+pub use library::{Error, Library, Report, Result, Root, RootId};

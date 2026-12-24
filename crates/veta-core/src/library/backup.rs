@@ -1,0 +1,95 @@
+//! A copy of the library a day, for the last seven days it was opened, and one as JSON that
+//! anything can read.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use serde_json::{Map, Value as Json, json};
+
+use super::{Library, Result, unix_now};
+use crate::property::Origin;
+use crate::value::PartialDate;
+
+const KEPT: usize = 7;
+
+pub(super) struct Backup {
+    dir: PathBuf,
+}
+
+impl Backup {
+    /// Copies the database if it hasn't been today (UTC), dropping the oldest copies.
+    pub(super) fn today(db: &Connection, dir: &Path) -> Result<Option<Backup>> {
+        let dir = dir.join("backups");
+        let target = dir.join(format!("library-{}.db", PartialDate::from_unix(unix_now())));
+        if target.exists() {
+            return Ok(None);
+        }
+        fs::create_dir_all(&dir)?;
+        let partial = dir.join(format!("partial-{}", std::process::id()));
+        let _ = fs::remove_file(&partial);
+        // This includes what's still in the write-ahead log.
+        db.execute("VACUUM INTO ?", [partial.to_str().ok_or("The library's folder isn't valid text.")?])?;
+        fs::rename(&partial, &target)?;
+        let mut copies: Vec<PathBuf> = fs::read_dir(&dir)?
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("library-") && n.ends_with(".db"))
+            })
+            .collect();
+        copies.sort();
+        let extra = copies.len().saturating_sub(KEPT);
+        copies.iter().take(extra).try_for_each(fs::remove_file)?;
+        Ok(Some(Backup { dir }))
+    }
+
+    pub(super) fn export(self, library: &Library) -> Result<()> {
+        let partial = self.dir.join("partial.json");
+        fs::write(&partial, serde_json::to_vec_pretty(&library.export()?)?)?;
+        fs::rename(partial, self.dir.join("library.json"))?;
+        Ok(())
+    }
+}
+
+impl Library {
+    /// The library as JSON: its items with the values they show and which of them were typed,
+    /// the properties people made, and their views.
+    pub fn export(&self) -> Result<Json> {
+        let items: Vec<Json> = self
+            .items()
+            .iter()
+            .map(|item| {
+                let values: Map<String, Json> = self
+                    .catalog()
+                    .iter()
+                    .filter(|p| p.origin != Origin::Computed)
+                    .filter_map(|p| {
+                        let value = item.value(p.id.as_str());
+                        let shown = match value.texts() {
+                            [] if value.is_none() => return None,
+                            [] => json!(p.kind.display(value)),
+                            [one] if p.kind != crate::value::Kind::List => json!(one),
+                            many => json!(many),
+                        };
+                        Some((p.id.as_str().to_owned(), shown))
+                    })
+                    .collect();
+                json!({
+                    "id": item.id,
+                    "type": item.item_type,
+                    "added": PartialDate::from_unix(item.added).to_string(),
+                    "files": item.files.iter().map(|f| f.path.to_string_lossy()).collect::<Vec<_>>(),
+                    "values": values,
+                    "edited": item.edited,
+                })
+            })
+            .collect();
+        let properties: Vec<Json> = self
+            .catalog()
+            .iter()
+            .filter(|p| p.origin == Origin::Custom)
+            .map(|p| json!({ "id": p.id, "name": p.name, "kind": p.kind, "types": p.types }))
+            .collect();
+        Ok(json!({ "version": 1, "items": items, "properties": properties, "views": self.views() }))
+    }
+}

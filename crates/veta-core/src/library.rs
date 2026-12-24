@@ -1,0 +1,546 @@
+//! The library: SQLite is the source of truth, and everything reads a snapshot of it in memory.
+//!
+//! `library.db` holds what can't be worked out again: which files are one item, what people
+//! typed, and their views. What reading the files gives is in `cache.db`, which can be deleted.
+
+mod apply;
+mod backup;
+mod schema;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use uuid::Uuid;
+
+use crate::extract;
+use crate::item::{File, FileId, Item, ItemId, Metadata, Parts};
+use crate::property::{Catalog, ItemType, Origin, Property, PropertyId};
+use crate::query::View;
+use crate::scan::{Fingerprint, Known, Stamp};
+use crate::value::{Kind, text_key};
+
+pub use apply::Report;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RootId(pub(crate) i64);
+
+/// A folder the library is made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Root {
+    pub id: RootId,
+    pub path: PathBuf,
+}
+
+impl Root {
+    /// Whether it's there now. An unplugged drive's folder isn't, and its items stay.
+    pub fn is_reachable(&self) -> bool {
+        self.path.is_dir()
+    }
+}
+
+pub struct Library {
+    db: Connection,
+    cache: Connection,
+    catalog: Catalog,
+    roots: Vec<Root>,
+    items: Vec<Item>,
+    views: Vec<View>,
+}
+
+impl Library {
+    /// Opens the library kept in `dir`, making one if there's none. The strings are things worth
+    /// telling the person that didn't stop it from opening.
+    pub fn open(dir: &Path) -> Result<(Library, Vec<String>)> {
+        std::fs::create_dir_all(dir)?;
+        let (db, saved) = schema::open(dir)?;
+        let mut library = Library::load(db, schema::open_cache(Some(dir))?)?;
+        let mut warnings = std::mem::take(&mut library.1);
+        let library = library.0;
+        if let Some(backup) = saved
+            && let Err(e) = backup.export(&library)
+        {
+            warnings.push(format!("Couldn't write the JSON copy of the library: {e}"));
+        }
+        Ok((library, warnings))
+    }
+
+    /// A library that's gone when it's dropped.
+    pub fn in_memory() -> Result<Library> {
+        let mut db = Connection::open_in_memory()?;
+        schema::prepare(&mut db)?;
+        Ok(Library::load(db, schema::open_cache(None)?)?.0)
+    }
+
+    fn load(db: Connection, cache: Connection) -> Result<(Library, Vec<String>)> {
+        let mut library =
+            Library { db, cache, catalog: Catalog::default(), roots: Vec::new(), items: Vec::new(), views: Vec::new() };
+        library.reload()?;
+        let (views, warnings) = read_views(&library.db)?;
+        library.views = views;
+        Ok((library, warnings))
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn roots(&self) -> &[Root] {
+        &self.roots
+    }
+
+    /// Every item with a file in one of the folders, in library order.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn item(&self, id: ItemId) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    pub fn views(&self) -> &[View] {
+        &self.views
+    }
+
+    /// Reads folders, properties and items again.
+    fn reload(&mut self) -> Result<()> {
+        self.catalog = read_catalog(&self.db)?;
+        self.roots = read_roots(&self.db)?;
+        self.items = self.read_items(None)?;
+        self.items.sort_by(Item::library_order);
+        Ok(())
+    }
+
+    /// Reads one item again after a change to it.
+    fn refresh(&mut self, id: ItemId) -> Result<()> {
+        let fresh = self.read_items(Some(id))?;
+        self.items.retain(|i| i.id != id);
+        self.items.extend(fresh);
+        self.items.sort_by(Item::library_order);
+        Ok(())
+    }
+
+    fn read_items(&self, only: Option<ItemId>) -> Result<Vec<Item>> {
+        let only = only.map(|id| id.to_string());
+        let mut edits: HashMap<String, Vec<(PropertyId, Vec<String>)>> = HashMap::new();
+        let mut stmt =
+            self.db.prepare("SELECT item, property, stored FROM edits WHERE ?1 IS NULL OR item = ?1 ORDER BY id")?;
+        let mut rows = stmt.query([&only])?;
+        while let Some(row) = rows.next()? {
+            let stored = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            edits.entry(row.get(0)?).or_default().push((PropertyId::new(row.get::<_, String>(1)?), stored));
+        }
+        let mut meta = self.cache.prepare("SELECT meta FROM readings WHERE fingerprint = ? AND meta IS NOT NULL")?;
+        let roots: HashMap<RootId, &Path> = self.roots.iter().map(|r| (r.id, r.path.as_path())).collect();
+        let mut stmt = self.db.prepare(
+            "SELECT i.id, i.type, i.added, f.id, f.root, f.path, f.size, f.missing_since, f.fingerprint
+             FROM items i JOIN files f ON f.item = i.id JOIN roots r ON r.id = f.root
+             WHERE r.active AND (?1 IS NULL OR i.id = ?1) ORDER BY i.id, f.id",
+        )?;
+        let mut rows = stmt.query([&only])?;
+        let mut items: Vec<Parts> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let item = ItemId::parse(&id).ok_or("Unreadable item id")?;
+            if items.last().is_none_or(|p| p.id != item) {
+                let item_type: String = row.get(1)?;
+                items.push(Parts {
+                    id: item,
+                    item_type: ItemType::from_code(&item_type).ok_or("Unknown item type")?,
+                    added: row.get(2)?,
+                    files: Vec::new(),
+                    edits: edits.remove(&id).unwrap_or_default(),
+                });
+            }
+            let relative: String = row.get(5)?;
+            let reading: Option<String> = meta.query_row([row.get::<_, [u8; 32]>(8)?], |r| r.get(0)).optional()?;
+            let reading: Option<Metadata> = reading.map(|m| serde_json::from_str(&m)).transpose()?;
+            let (_, said, name) = extract::describe(Path::new(&relative), reading.as_ref());
+            let file = File {
+                id: FileId(row.get(3)?),
+                path: roots[&RootId(row.get(4)?)].join(&relative),
+                size: row.get::<_, i64>(6)? as u64,
+                missing_since: row.get(7)?,
+            };
+            items.last_mut().expect("pushed above").files.push((file, said, name));
+        }
+        Ok(items.into_iter().map(|parts| Item::resolve(&self.catalog, parts)).collect())
+    }
+
+    /// A transaction that holds the write lock from the start, so what it checks stays true.
+    fn begin(&mut self) -> Result<Transaction<'_>> {
+        Ok(self.db.transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    // Folders
+
+    /// Adds a folder. Scan afterwards to find what's in it. One that holds folders already in the
+    /// library takes their place, keeping their items.
+    pub fn add_root(&mut self, path: &Path) -> Result<RootId> {
+        let path = folder(path)?;
+        if let Some(outer) =
+            self.roots.iter().find(|r| Path::new(&path).starts_with(&r.path) && r.path != Path::new(&path))
+        {
+            return Err(format!("{} is already in the library.", outer.path.display()).into());
+        }
+        let tx = self.begin()?;
+        let id: i64 = tx.query_row(
+            "INSERT INTO roots(path) VALUES (?) ON CONFLICT(path) DO UPDATE SET active = 1 RETURNING id",
+            [&path],
+            |r| r.get(0),
+        )?;
+        for (inner, inner_path) in all_roots(&tx)? {
+            let Ok(prefix) = Path::new(&inner_path).strip_prefix(&path) else {
+                continue;
+            };
+            if inner == id {
+                continue;
+            }
+            let prefix: Vec<_> = prefix.iter().filter_map(|p| p.to_str()).collect();
+            // A folder that was removed and added back can have the same file under both.
+            tx.execute(
+                "UPDATE OR IGNORE files SET root = ?1, path = ?2 || '/' || path WHERE root = ?3",
+                params![id, prefix.join("/"), inner],
+            )?;
+            tx.execute("UPDATE roots SET active = 0 WHERE id = ?", [inner])?;
+            tx.execute(
+                "DELETE FROM roots WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE root = ?1)",
+                [inner],
+            )?;
+        }
+        tx.commit()?;
+        self.reload()?;
+        Ok(RootId(id))
+    }
+
+    /// Takes a folder out of the library. Its items and what's typed on them are kept, and come
+    /// back with it or with their files elsewhere.
+    pub fn remove_root(&mut self, id: RootId) -> Result<()> {
+        self.db.execute("UPDATE roots SET active = 0 WHERE id = ?", [id.0])?;
+        self.reload()
+    }
+
+    /// Points a folder at where it is now, on this machine or another.
+    pub fn move_root(&mut self, id: RootId, path: &Path) -> Result<()> {
+        let path = folder(path)?;
+        let tx = self.begin()?;
+        for (other, other_path) in all_roots(&tx)? {
+            let (a, b) = (Path::new(&path), Path::new(&other_path));
+            if other != id.0 && (a.starts_with(b) || b.starts_with(a)) {
+                return Err(format!("It overlaps {other_path}, which is in the library.").into());
+            }
+        }
+        tx.execute("UPDATE roots SET path = ? WHERE id = ?", params![path, id.0])?;
+        tx.commit()?;
+        self.reload()
+    }
+
+    /// What a scan needs to know.
+    pub fn known(&self) -> Result<Known> {
+        let mut known =
+            Known { roots: self.roots.iter().map(|r| (r.id, r.path.clone())).collect(), ..Known::default() };
+        let mut stmt = self.db.prepare("SELECT root, path, size, modified, fingerprint FROM files")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let stamp = Stamp {
+                size: row.get::<_, i64>(2)? as u64,
+                modified: row.get(3)?,
+                fingerprint: Fingerprint(row.get(4)?),
+            };
+            known.files.insert((RootId(row.get(0)?), row.get(1)?), stamp);
+        }
+        let mut stmt = self.cache.prepare("SELECT fingerprint FROM readings WHERE version = ?")?;
+        let read = stmt.query_map([extract::VERSION], |r| r.get(0).map(Fingerprint))?;
+        known.read = read.collect::<rusqlite::Result<HashSet<_>>>()?;
+        Ok(known)
+    }
+
+    // Items
+
+    /// Sets a property on an item, over whatever its files say. No values hides what they say.
+    pub fn set(&mut self, item: ItemId, property: &PropertyId, values: &[String]) -> Result<()> {
+        let property = self.catalog.get(property).ok_or("Unknown property")?;
+        if property.origin == Origin::Computed {
+            return Err(format!("{} is worked out from the files.", property.name).into());
+        }
+        if property.kind != Kind::List && values.len() > 1 {
+            return Err(format!("{} holds one value.", property.name).into());
+        }
+        let mut stored: Vec<String> = Vec::new();
+        for value in values {
+            let value = property.kind.normalize(value)?;
+            let value = self.spelling(property, &value).unwrap_or(value);
+            if !stored.iter().any(|s| text_key(s) == text_key(&value)) {
+                stored.push(value);
+            }
+        }
+        write_edit(&self.db, item, &property.id, &stored)?;
+        self.refresh(item)
+    }
+
+    /// Drops what was typed, going back to what the files say.
+    pub fn reset(&mut self, item: ItemId, property: &PropertyId) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM edits WHERE item = ? AND property = ?",
+            params![item.to_string(), property.as_str()],
+        )?;
+        self.refresh(item)
+    }
+
+    /// How the library already spells a reusable value: "autumn" is "Autumn" if that's in use.
+    /// Titles and the like are nobody else's, so they stay as typed.
+    fn spelling(&self, property: &Property, value: &str) -> Option<String> {
+        if property.kind != Kind::List && !(property.kind == Kind::Text && property.origin == Origin::Custom) {
+            return None;
+        }
+        let key = text_key(value);
+        let mut used = self.items.iter().flat_map(|i| i.value(property.id.as_str()).texts());
+        used.find(|v| text_key(v) == key).cloned()
+    }
+
+    /// Changes what an item is.
+    pub fn set_type(&mut self, item: ItemId, item_type: ItemType) -> Result<()> {
+        self.db.execute("UPDATE items SET type = ? WHERE id = ?", params![item_type.code(), item.to_string()])?;
+        self.refresh(item)
+    }
+
+    /// Makes two items one, with the files of both. What's typed on `into` wins.
+    pub fn merge(&mut self, into: ItemId, from: ItemId) -> Result<()> {
+        if into == from || self.item(into).is_none() || self.item(from).is_none() {
+            return Err("Choose two different items.".into());
+        }
+        let ids = params![into.to_string(), from.to_string()];
+        let tx = self.begin()?;
+        tx.execute("UPDATE files SET item = ?1 WHERE item = ?2", ids)?;
+        tx.execute("UPDATE OR IGNORE edits SET item = ?1 WHERE item = ?2", ids)?;
+        tx.execute("DELETE FROM items WHERE id = ?2 AND ?1 <> ?2", ids)?;
+        tx.commit()?;
+        self.items.retain(|i| i.id != from);
+        self.refresh(into)
+    }
+
+    /// Gives a file an item of its own. What was typed stays with the item it leaves.
+    pub fn split(&mut self, file: FileId) -> Result<ItemId> {
+        let item = self.items.iter().find(|i| i.files.iter().any(|f| f.id == file)).ok_or("Unknown file")?;
+        if item.files.len() < 2 {
+            return Err("It's the item's only file.".into());
+        }
+        let (old, new, item_type, added) = (item.id, ItemId::new(), item.item_type, item.added);
+        let tx = self.begin()?;
+        tx.execute(
+            "INSERT INTO items(id, type, added) VALUES (?,?,?)",
+            params![new.to_string(), item_type.code(), added],
+        )?;
+        tx.execute("UPDATE files SET item = ? WHERE id = ?", params![new.to_string(), file.0])?;
+        tx.commit()?;
+        self.refresh(old)?;
+        self.refresh(new)?;
+        Ok(new)
+    }
+
+    // Properties
+
+    /// Makes a property. No types offers it on every one.
+    pub fn define(&mut self, name: &str, kind: Kind, types: &[ItemType]) -> Result<PropertyId> {
+        if !Kind::CUSTOM.contains(&kind) {
+            return Err(format!("{} is only for what Veta measures.", kind.label()).into());
+        }
+        let name = self.checked_name(name, None)?;
+        let id = PropertyId::new(Uuid::now_v7().to_string());
+        self.db.execute(
+            "INSERT INTO properties(id, name, kind, types) VALUES (?,?,?,?)",
+            params![id.as_str(), name, code(&kind)?, serde_json::to_string(types)?],
+        )?;
+        self.catalog = read_catalog(&self.db)?;
+        Ok(id)
+    }
+
+    pub fn rename_property(&mut self, id: &PropertyId, name: &str) -> Result<()> {
+        self.custom(id)?;
+        let name = self.checked_name(name, Some(id))?;
+        self.db.execute("UPDATE properties SET name = ? WHERE id = ?", params![name, id.as_str()])?;
+        self.catalog = read_catalog(&self.db)?;
+        Ok(())
+    }
+
+    /// Deletes a property nothing uses any more, so no value is ever lost with it.
+    pub fn delete_property(&mut self, id: &PropertyId) -> Result<()> {
+        let name = self.custom(id)?.name.clone();
+        if let Some(view) = self.views.iter().find(|v| v.uses(id)) {
+            return Err(format!("The view “{}” uses {name}.", view.name).into());
+        }
+        // Counted in the database: items in a removed folder aren't in memory.
+        let tx = self.begin()?;
+        let used: i64 = tx.query_row("SELECT count(*) FROM edits WHERE property = ?", [id.as_str()], |r| r.get(0))?;
+        if used > 0 {
+            let items = if used == 1 { "1 item has".to_owned() } else { format!("{used} items have") };
+            return Err(format!("{items} {name}. Take it off them first.").into());
+        }
+        tx.execute("DELETE FROM properties WHERE id = ?", [id.as_str()])?;
+        tx.commit()?;
+        self.catalog = read_catalog(&self.db)?;
+        Ok(())
+    }
+
+    fn custom(&self, id: &PropertyId) -> Result<&Property> {
+        let property = self.catalog.get(id).ok_or("Unknown property")?;
+        if property.origin != Origin::Custom {
+            return Err(format!("{} is one of Veta's own properties.", property.name).into());
+        }
+        Ok(property)
+    }
+
+    fn checked_name(&self, name: &str, existing: Option<&PropertyId>) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("Enter a name between 1 and 40 characters.".into());
+        }
+        if self.catalog.iter().any(|p| Some(&p.id) != existing && text_key(&p.name) == text_key(name)) {
+            return Err("That property name is already taken.".into());
+        }
+        Ok(name.to_owned())
+    }
+
+    /// Renames a value on every item that shows it, and in the views that name it exactly. If the
+    /// new name is already in use, the two become one. Gives how many items changed.
+    pub fn rename_value(&mut self, property: &PropertyId, from: &str, to: &str) -> Result<usize> {
+        let property = self.catalog.get(property).ok_or("Unknown property")?.clone();
+        if !matches!(property.kind, Kind::Text | Kind::List) || property.origin == Origin::Computed {
+            return Err(format!("{}'s values can't be renamed.", property.name).into());
+        }
+        let to = property.kind.normalize(to)?;
+        let mut changes: Vec<(ItemId, Vec<String>)> = Vec::new();
+        for item in &self.items {
+            let shown = item.value(property.id.as_str()).texts();
+            if !shown.iter().any(|v| text_key(v) == text_key(from)) {
+                continue;
+            }
+            let mut values: Vec<String> = Vec::new();
+            for value in shown {
+                let value = if text_key(value) == text_key(from) { &to } else { value };
+                if !values.iter().any(|v| text_key(v) == text_key(value)) {
+                    values.push(value.clone());
+                }
+            }
+            changes.push((item.id, values));
+        }
+        let mut views = self.views.clone();
+        let renamed: Vec<bool> = views.iter_mut().map(|v| v.filter.rename_value(&property.id, from, &to)).collect();
+        let tx = self.begin()?;
+        for (item, values) in &changes {
+            write_edit(&tx, *item, &property.id, values)?;
+        }
+        for (view, _) in views.iter().zip(renamed).filter(|(_, renamed)| *renamed) {
+            write_view(&tx, view)?;
+        }
+        tx.commit()?;
+        self.views = views;
+        self.reload()?;
+        Ok(changes.len())
+    }
+
+    // Views
+
+    /// Saves a view, adding it after the others when it's new.
+    pub fn save_view(&mut self, view: View) -> Result<()> {
+        write_view(&self.db, &view)?;
+        match self.views.iter_mut().find(|v| v.id == view.id) {
+            Some(old) => *old = view,
+            None => self.views.push(view),
+        }
+        Ok(())
+    }
+
+    pub fn delete_view(&mut self, id: crate::query::ViewId) -> Result<()> {
+        self.db.execute("DELETE FROM views WHERE id = ?", [id.0.to_string()])?;
+        self.views.retain(|v| v.id != id);
+        Ok(())
+    }
+}
+
+/// A folder's real path, as text.
+fn folder(path: &Path) -> Result<String> {
+    let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !real.is_dir() {
+        return Err(format!("{} isn't a folder.", path.display()).into());
+    }
+    let real = real.to_str().ok_or("The folder's name isn't valid text.")?;
+    Ok(real.to_owned())
+}
+
+/// Removed folders too.
+fn all_roots(db: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut stmt = db.prepare("SELECT id, path FROM roots")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn read_roots(db: &Connection) -> Result<Vec<Root>> {
+    let mut stmt = db.prepare("SELECT id, path FROM roots WHERE active ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok(Root { id: RootId(r.get(0)?), path: r.get::<_, String>(1)?.into() }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn read_catalog(db: &Connection) -> Result<Catalog> {
+    let mut stmt = db.prepare("SELECT id, name, kind, types FROM properties ORDER BY rowid")?;
+    let mut rows = stmt.query([])?;
+    let mut custom = Vec::new();
+    while let Some(row) = rows.next()? {
+        custom.push(Property {
+            id: PropertyId::new(row.get::<_, String>(0)?),
+            name: row.get(1)?,
+            kind: serde_json::from_value(row.get::<_, String>(2)?.into())?,
+            origin: Origin::Custom,
+            types: serde_json::from_str(&row.get::<_, String>(3)?)?,
+        });
+    }
+    Ok(Catalog::new(custom))
+}
+
+/// The views that can be read, and a line for each that can't. Those stay in the database.
+fn read_views(db: &Connection) -> Result<(Vec<View>, Vec<String>)> {
+    let mut stmt = db.prepare("SELECT body FROM views ORDER BY rowid")?;
+    let (mut views, mut warnings) = (Vec::new(), Vec::new());
+    for body in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        match serde_json::from_str(&body?) {
+            Ok(view) => views.push(view),
+            Err(e) => warnings.push(format!("A saved view can't be read: {e}")),
+        }
+    }
+    Ok((views, warnings))
+}
+
+fn write_view(db: &Connection, view: &View) -> Result<()> {
+    db.execute(
+        "INSERT INTO views(id, body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body = excluded.body",
+        params![view.id.0.to_string(), serde_json::to_string(view)?],
+    )?;
+    Ok(())
+}
+
+fn write_edit(db: &Connection, item: ItemId, property: &PropertyId, stored: &[String]) -> Result<()> {
+    // An existing row keeps its id, and with it its place on the item's page.
+    db.execute(
+        "INSERT INTO edits(item, property, stored) VALUES (?,?,?)
+         ON CONFLICT(item, property) DO UPDATE SET stored = excluded.stored",
+        params![item.to_string(), property.as_str(), serde_json::to_string(stored)?],
+    )?;
+    Ok(())
+}
+
+/// A serde name on its own, without the quotes JSON puts around it.
+fn code<T: serde::Serialize>(value: &T) -> Result<String> {
+    match serde_json::to_value(value)? {
+        serde_json::Value::String(s) => Ok(s),
+        other => Err(format!("Not a name: {other}").into()),
+    }
+}
+
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}

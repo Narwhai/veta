@@ -1,0 +1,18 @@
+[package]
+name = "veta-core"
+description = "Veta's library: items, files, properties and views, with no user interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3 = "1.8.9"
+rbook = { version = "0.7.13", default-features = false }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+uuid = { version = "1.30.0", features = ["v7", "serde"] }
+
+[dev-dependencies]
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

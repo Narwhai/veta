@@ -1,0 +1,38 @@
+# Agent notes for Veta
+
+Read [docs/design.md](docs/design.md) before changing how items, files or values are stored.
+
+## Layout
+
+- `crates/veta-core`: the library, with no user interface. `value` and `property` say what values
+  are, `query` evaluates views, `extract` reads files and their names, `scan` looks through folders,
+  `library` is the database.
+- `crates/veta-cli`: drives the core from a terminal, for development.
+
+## Rules
+
+- Never write to, move or delete a person's files.
+- `library.db` holds only what can't be worked out again. Anything that can goes in `cache.db`.
+- Scans never touch the database; `Library::apply` does, in one transaction.
+- A schema change is a new migration step in `library/schema.rs`, with a test that opens the old one.
+- When reading a file gives something new, raise `extract::VERSION` so files are read again.
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test --workspace
+```
+
+Try changes to reading or matching on a real library too, kept apart from the person's own:
+`VETA_DATA=$(mktemp -d) cargo run --release -p veta-cli -- add <folder>`, then `coverage`.
+
+## Version control: this is a Jujutsu (jj) repo
+
+It's colocated, so a `.git` directory exists too, but use `jj` for day-to-day work.
+
+- Check state with `jj st` and `jj log`. The working copy is itself a commit; there's no staging.
+- Describe work with `jj describe -m "..."` and start the next with `jj new`. Keep commits small.
+- Use bookmarks for branches, and `jj workspace add <path>` for parallel work.
+- Don't run mutating git commands.

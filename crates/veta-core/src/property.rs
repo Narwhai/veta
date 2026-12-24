@@ -1,0 +1,262 @@
+//! The properties items have. Veta's own are listed here; the ones people make are rows in the
+//! library. Both are found by id, so everything else treats them alike.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::value::Kind;
+
+/// What an item is, which decides the properties it's offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemType {
+    Book,
+    Movie,
+    /// One episode of a series.
+    Episode,
+    /// Any other video: a recording, a lecture, a clip.
+    Video,
+}
+
+impl ItemType {
+    pub const ALL: [ItemType; 4] = [ItemType::Book, ItemType::Movie, ItemType::Episode, ItemType::Video];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ItemType::Book => "Book",
+            ItemType::Movie => "Movie",
+            ItemType::Episode => "Episode",
+            ItemType::Video => "Video",
+        }
+    }
+
+    /// As the library stores it.
+    pub fn code(self) -> &'static str {
+        match self {
+            ItemType::Book => "book",
+            ItemType::Movie => "movie",
+            ItemType::Episode => "episode",
+            ItemType::Video => "video",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<ItemType> {
+        ItemType::ALL.into_iter().find(|t| t.code() == code)
+    }
+}
+
+/// A property's permanent id: a word for Veta's own ("title"), a UUID for the others. Saved
+/// views and values refer to this, never to the name.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PropertyId(Arc<str>);
+
+impl PropertyId {
+    pub fn new(id: impl Into<Arc<str>>) -> PropertyId {
+        PropertyId(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for PropertyId {
+    fn from(id: &str) -> PropertyId {
+        PropertyId::new(id)
+    }
+}
+
+impl std::borrow::Borrow<str> for PropertyId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PropertyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Read from files, and people can correct it.
+    Builtin,
+    /// Worked out by Veta (size, format), so there's nothing to edit.
+    Computed,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Property {
+    pub id: PropertyId,
+    pub name: String,
+    pub kind: Kind,
+    pub origin: Origin,
+    /// The types it's offered on. Empty means all of them.
+    pub types: Vec<ItemType>,
+}
+
+impl Property {
+    pub fn applies_to(&self, t: ItemType) -> bool {
+        self.types.is_empty() || self.types.contains(&t)
+    }
+}
+
+/// The ids of Veta's own properties, for code that reads or writes them.
+pub mod id {
+    pub const TITLE: &str = "title";
+    pub const TYPE: &str = "type";
+    pub const YEAR: &str = "year";
+    pub const GENRE: &str = "genre";
+    pub const LANGUAGE: &str = "language";
+    pub const DESCRIPTION: &str = "description";
+    pub const STATUS: &str = "status";
+    pub const PROGRESS: &str = "progress";
+    pub const RATING: &str = "rating";
+    pub const ADDED: &str = "added";
+    pub const FORMAT: &str = "format";
+    pub const FOLDER: &str = "folder";
+    pub const SIZE: &str = "size";
+    pub const FILES: &str = "files";
+    pub const SERIES: &str = "series";
+    pub const SERIES_NUMBER: &str = "series_number";
+    pub const AUTHOR: &str = "author";
+    pub const TRANSLATOR: &str = "translator";
+    pub const PUBLISHER: &str = "publisher";
+    pub const PUBLISHED: &str = "published";
+    pub const ISBN: &str = "isbn";
+    pub const DIRECTOR: &str = "director";
+    pub const SEASON: &str = "season";
+    pub const EPISODE: &str = "episode";
+    pub const DURATION: &str = "duration";
+    pub const RESOLUTION: &str = "resolution";
+    pub const VIDEO_CODEC: &str = "video_codec";
+    pub const AUDIO_LANGUAGE: &str = "audio_language";
+    pub const SUBTITLE_LANGUAGE: &str = "subtitle_language";
+    pub const CHAPTERS: &str = "chapters";
+    pub const IMDB: &str = "imdb";
+    pub const TMDB: &str = "tmdb";
+}
+
+fn builtins() -> Vec<Property> {
+    use ItemType::{Book, Episode, Movie, Video};
+    use Kind::{Date, Duration, List, Notes, Number, Size, Text};
+    use Origin::{Builtin, Computed};
+    const SCREEN: &[ItemType] = &[Movie, Episode, Video];
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 32] = [
+        (id::TITLE, "Title", Text, Builtin, &[]),
+        (id::TYPE, "Type", Text, Computed, &[]),
+        (id::YEAR, "Year", Number, Builtin, &[]),
+        (id::GENRE, "Genre", List, Builtin, &[]),
+        (id::LANGUAGE, "Language", List, Builtin, &[]),
+        (id::DESCRIPTION, "Description", Notes, Builtin, &[]),
+        (id::STATUS, "Status", Text, Builtin, &[]),
+        (id::PROGRESS, "Progress", Number, Builtin, &[]),
+        (id::RATING, "Rating", Number, Builtin, &[]),
+        (id::ADDED, "Date added", Date, Computed, &[]),
+        (id::FORMAT, "Format", List, Computed, &[]),
+        (id::FOLDER, "Folder", Text, Computed, &[]),
+        (id::SIZE, "Size", Size, Computed, &[]),
+        (id::FILES, "File count", Number, Computed, &[]),
+        (id::SERIES, "Series", Text, Builtin, &[Book, Episode]),
+        (id::SERIES_NUMBER, "Number in series", Number, Builtin, &[Book]),
+        (id::AUTHOR, "Author", List, Builtin, &[Book]),
+        (id::TRANSLATOR, "Translator", List, Builtin, &[Book]),
+        (id::PUBLISHER, "Publisher", Text, Builtin, &[Book]),
+        (id::PUBLISHED, "Date published", Date, Builtin, &[Book]),
+        (id::ISBN, "ISBN", List, Builtin, &[Book]),
+        (id::DIRECTOR, "Director", List, Builtin, &[Movie, Episode]),
+        (id::SEASON, "Season", Number, Builtin, &[Episode]),
+        (id::EPISODE, "Episode", Number, Builtin, &[Episode]),
+        (id::DURATION, "Duration", Duration, Computed, SCREEN),
+        (id::RESOLUTION, "Resolution", Text, Computed, SCREEN),
+        (id::VIDEO_CODEC, "Video codec", Text, Computed, SCREEN),
+        (id::AUDIO_LANGUAGE, "Audio language", List, Builtin, SCREEN),
+        (id::SUBTITLE_LANGUAGE, "Subtitle language", List, Builtin, SCREEN),
+        (id::CHAPTERS, "Chapter count", Number, Computed, SCREEN),
+        (id::IMDB, "IMDb ID", Text, Builtin, &[Movie, Episode]),
+        (id::TMDB, "TMDB ID", Text, Builtin, &[Movie, Episode]),
+    ];
+    table
+        .into_iter()
+        .map(|(id, name, kind, origin, types)| Property {
+            id: id.into(),
+            name: name.to_owned(),
+            kind,
+            origin,
+            types: types.to_vec(),
+        })
+        .collect()
+}
+
+/// Every property, Veta's own first.
+#[derive(Clone, Debug)]
+pub struct Catalog {
+    properties: Vec<Property>,
+    by_id: HashMap<PropertyId, usize>,
+}
+
+impl Catalog {
+    pub fn new(custom: impl IntoIterator<Item = Property>) -> Catalog {
+        let properties: Vec<Property> = builtins().into_iter().chain(custom).collect();
+        let by_id = properties.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
+        Catalog { properties, by_id }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Property> {
+        self.properties.iter()
+    }
+
+    pub fn get(&self, id: &PropertyId) -> Option<&Property> {
+        self.by_id.get(id).map(|&i| &self.properties[i])
+    }
+
+    /// By name, ignoring case, or by id.
+    pub fn find(&self, name: &str) -> Option<&Property> {
+        let key = crate::value::text_key(name);
+        self.iter()
+            .find(|p| crate::value::text_key(&p.name) == key)
+            .or_else(|| self.by_id.get(name).map(|&i| &self.properties[i]))
+    }
+
+    /// What a view of `types` offers: the properties that apply to any of them, or every one
+    /// when it lists all types.
+    pub fn for_types<'a>(&'a self, types: &'a [ItemType]) -> impl Iterator<Item = &'a Property> {
+        self.iter().filter(move |p| types.is_empty() || types.iter().any(|&t| p.applies_to(t)))
+    }
+}
+
+impl Default for Catalog {
+    fn default() -> Catalog {
+        Catalog::new([])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn ids_and_names_are_unique() {
+        let catalog = Catalog::default();
+        let ids: HashSet<_> = catalog.iter().map(|p| &p.id).collect();
+        let names: HashSet<_> = catalog.iter().map(|p| p.name.to_lowercase()).collect();
+        assert_eq!((ids.len(), names.len()), (catalog.iter().count(), catalog.iter().count()));
+    }
+
+    #[test]
+    fn a_view_of_several_types_offers_shared_and_specific_properties() {
+        let catalog = Catalog::default();
+        let offers = |types: &[ItemType], id: &str| catalog.for_types(types).any(|p| p.id.as_str() == id);
+        assert!(offers(&[ItemType::Book], id::TITLE) && offers(&[ItemType::Book], id::AUTHOR));
+        assert!(!offers(&[ItemType::Book], id::DIRECTOR));
+        assert!(offers(&[ItemType::Book, ItemType::Movie], id::DIRECTOR));
+        assert!(offers(&[], id::SEASON));
+    }
+}

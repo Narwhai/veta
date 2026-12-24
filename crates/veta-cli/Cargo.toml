@@ -1,0 +1,12 @@
+[package]
+name = "veta-cli"
+description = "Drives veta-core from a terminal, for development"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+veta-core = { path = "../veta-core" }

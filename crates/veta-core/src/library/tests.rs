@@ -1,0 +1,371 @@
+//! The library against real folders and files in a temporary place.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::item::Source;
+use crate::property::id;
+use crate::query::{Condition, Node, Operator, evaluate};
+use crate::value::Value;
+
+/// A folder that's deleted with the test, and a library kept in it.
+struct Place {
+    dir: PathBuf,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Place {
+    fn new() -> Place {
+        let dir = std::env::temp_dir().join(format!("veta-test-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
+        Place { dir: dir.canonicalize().unwrap() }
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.dir.join(path)
+    }
+
+    /// Writes a small EPUB. `extra` goes in its metadata.
+    fn book(&self, path: &str, title: &str, author: &str, extra: &str) -> PathBuf {
+        let full = self.path(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(fs::File::create(&full).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, text) in [
+            ("mimetype", "application/epub+zip".to_owned()),
+            (
+                "META-INF/container.xml",
+                r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+                <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                    .to_owned(),
+            ),
+            (
+                "book.opf",
+                format!(
+                    r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+                    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">x</dc:identifier>
+                    <dc:title>{title}</dc:title><dc:creator>{author}</dc:creator><dc:language>en-GB</dc:language>{extra}
+                    </metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>
+                    <spine><itemref idref="a"/></spine></package>"#
+                ),
+            ),
+            ("a.xhtml", "<html/>".to_owned()),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        full
+    }
+
+    fn open(&self) -> Library {
+        let (library, warnings) = Library::open(&self.path("data")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        library
+    }
+
+    /// A library of the `books` folder, scanned.
+    fn library(&self) -> Library {
+        fs::create_dir_all(self.path("books")).unwrap();
+        let mut library = self.open();
+        library.add_root(&self.path("books")).unwrap();
+        scan(&mut library);
+        library
+    }
+}
+
+fn scan(library: &mut Library) -> Report {
+    let found = crate::scan::scan(&library.known().unwrap(), |_, _, _| true).unwrap();
+    library.apply(found).unwrap()
+}
+
+fn titles(library: &Library) -> Vec<&str> {
+    library.items().iter().map(Item::title).collect()
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn rename(from: &Path, to: &Path) {
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(from, to).unwrap();
+}
+
+#[test]
+fn a_scan_reads_books_once() {
+    let place = Place::new();
+    place.book(
+        "books/b.epub",
+        "The Left Hand of Darkness",
+        "Ursula K. Le Guin",
+        r##"<dc:date>1969-03</dc:date><dc:publisher>Ace</dc:publisher><dc:subject>SF</dc:subject>
+        <dc:identifier>urn:isbn:9780441478125</dc:identifier><dc:contributor id="t">Someone</dc:contributor>
+        <meta refines="#t" property="role">trl</meta><dc:description>&lt;p&gt;Winter.&lt;/p&gt;</dc:description>
+        <meta property="belongs-to-collection" id="c">Hainish Cycle</meta>
+        <meta refines="#c" property="collection-type">series</meta><meta refines="#c" property="group-position">4</meta>"##,
+    );
+    fs::write(place.path("books/notes.txt"), "not kept").unwrap();
+    let library = place.library();
+    let [book] = library.items() else { panic!("one item") };
+    for (id, value) in [
+        (id::TITLE, text("The Left Hand of Darkness")),
+        (id::AUTHOR, Value::List(vec!["Ursula K. Le Guin".into()])),
+        (id::TRANSLATOR, Value::List(vec!["Someone".into()])),
+        (id::PUBLISHER, text("Ace")),
+        (id::YEAR, Value::Number(1969.0)),
+        (id::LANGUAGE, Value::List(vec!["English".into()])),
+        (id::ISBN, Value::List(vec!["9780441478125".into()])),
+        (id::DESCRIPTION, text("Winter.")),
+        (id::SERIES, text("Hainish Cycle")),
+        (id::SERIES_NUMBER, Value::Number(4.0)),
+        (id::FORMAT, Value::List(vec!["EPUB".into()])),
+    ] {
+        assert_eq!(book.value(id), &value, "{id}");
+    }
+    assert_eq!(book.value(id::ADDED), &Value::Date(crate::value::PartialDate::from_unix(unix_now())));
+    let known = library.known().unwrap();
+    let mut stages = Vec::new();
+    let found = crate::scan::scan(&known, |stage, _, total| {
+        stages.push((stage, total));
+        true
+    });
+    assert!(found.unwrap().readings.is_empty());
+    assert_eq!(stages.last(), Some(&(crate::scan::Stage::Reading, 0)), "nothing is read again");
+    assert!(crate::scan::scan(&known, |_, _, _| false).is_none(), "a scan can be stopped");
+}
+
+#[test]
+fn edits_survive_moves_renames_changes_and_restarts() {
+    let place = Place::new();
+    let first = place.book("books/a.epub", "Dune", "Frank Herbert", "");
+    let mut library = place.library();
+    let item = library.items()[0].id;
+    library.set(item, &id::RATING.into(), &["9.50".into()]).unwrap();
+    library.set(item, &id::TITLE.into(), &["Dune (my copy)".into()]).unwrap();
+
+    rename(&first, &place.path("books/sf/dune.epub"));
+    let report = scan(&mut library);
+    assert_eq!((report.moved, report.added, report.missing), (1, 0, 0));
+
+    // Changed where it is: other tools rewrite a book's metadata.
+    place.book("books/sf/dune.epub", "Dune", "Herbert, Frank", "<dc:publisher>Chilton</dc:publisher>");
+    assert_eq!(scan(&mut library).changed, 1);
+    drop(library);
+
+    let library = place.open();
+    let [book] = library.items() else { panic!("one item") };
+    assert_eq!((book.id, book.title(), book.source(id::TITLE)), (item, "Dune (my copy)", Some(Source::Edit)));
+    assert_eq!(book.value(id::RATING), &Value::Number(9.5));
+    assert_eq!(book.value(id::PUBLISHER), &text("Chilton"));
+    assert_eq!(book.files[0].path, place.path("books/sf/dune.epub"));
+}
+
+#[test]
+fn copies_of_one_book_are_one_item() {
+    let place = Place::new();
+    let first = place.book("books/a.epub", "Solenoid", "Mircea Cărtărescu", "");
+    fs::copy(&first, place.path("books/same bytes.epub")).unwrap();
+    place.book("books/c.epub", "SOLENOID ", "Mircea Cărtărescu", "<dc:publisher>Deep Vellum</dc:publisher>");
+    place.book("books/d.epub", "Another edition", "M. C.", "<dc:identifier>9781646052028</dc:identifier>");
+    place.book("books/e.epub", "Renamed edition", "M. C.", "<dc:identifier>urn:isbn:9781646052028</dc:identifier>");
+    place.book("books/f.epub", "Solenoid", "Someone Else", "");
+    let mut library = place.library();
+    let counts: Vec<(&str, usize)> = library.items().iter().map(|i| (i.title(), i.files.len())).collect();
+    assert_eq!(counts, [("Another edition", 2), ("Solenoid", 3), ("Solenoid", 1)]);
+
+    // Joining them can be undone, and a later scan leaves it that way.
+    let solenoid = library.items()[1].clone();
+    let alone = library.split(solenoid.files[1].id).unwrap();
+    assert_eq!(scan(&mut library), Report::default());
+    assert_eq!(library.item(solenoid.id).unwrap().files.len(), 2);
+    library.set(alone, &id::STATUS.into(), &["Reading".into()]).unwrap();
+    library.merge(solenoid.id, alone).unwrap();
+    let merged = library.item(solenoid.id).unwrap();
+    assert_eq!((merged.files.len(), merged.value(id::STATUS)), (3, &text("Reading")));
+    assert!(library.item(alone).is_none());
+}
+
+#[test]
+fn what_is_gone_is_marked_missing_and_what_cannot_be_reached_is_not() {
+    let place = Place::new();
+    let first = place.book("books/a.epub", "A", "X", "");
+    place.book("books/b.epub", "B", "X", "");
+    let mut library = place.library();
+    fs::remove_file(&first).unwrap();
+    assert_eq!(scan(&mut library).missing, 1);
+    assert_eq!(scan(&mut library).missing, 0, "said once");
+    assert_eq!(titles(&library), ["A", "B"]);
+    assert_eq!(library.items().iter().map(Item::is_available).collect::<Vec<_>>(), [false, true]);
+
+    // The drive is unplugged.
+    rename(&place.path("books"), &place.path("elsewhere"));
+    let report = scan(&mut library);
+    assert_eq!((report.missing, report.problems.len()), (0, 1));
+    assert!(!library.roots()[0].is_reachable());
+    assert!(library.items()[1].is_available());
+
+    // And its folder is somewhere else now.
+    library.move_root(library.roots()[0].id, &place.path("elsewhere")).unwrap();
+    place.book("elsewhere/a.epub", "A", "X", "");
+    assert_eq!(scan(&mut library).added, 0);
+    assert!(library.items().iter().all(Item::is_available), "the file came back");
+}
+
+#[test]
+fn a_removed_folder_comes_back_with_its_edits() {
+    let place = Place::new();
+    place.book("books/sf/a.epub", "A", "X", "");
+    place.book("books/b.epub", "B", "X", "");
+    let mut library = place.library();
+    let a = library.items()[0].id;
+    library.set(a, &id::GENRE.into(), &["SF".into()]).unwrap();
+    library.remove_root(library.roots()[0].id).unwrap();
+    assert!(library.items().is_empty() && library.roots().is_empty());
+
+    // Only part of it.
+    library.add_root(&place.path("books/sf")).unwrap();
+    scan(&mut library);
+    assert_eq!((titles(&library), library.items()[0].id), (vec!["A"], a));
+
+    // A folder that holds one in the library takes its place.
+    library.add_root(&place.path("books")).unwrap();
+    assert_eq!(library.roots().len(), 1);
+    assert!(library.add_root(&place.path("books/sf")).is_err());
+    let report = scan(&mut library);
+    assert_eq!((report.added, titles(&library)), (0, vec!["A", "B"]));
+    assert_eq!(library.item(a).unwrap().value(id::GENRE), &Value::List(vec!["SF".into()]));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_kept_and_reported_once() {
+    let place = Place::new();
+    fs::create_dir_all(place.path("books")).unwrap();
+    fs::write(place.path("books/Broken_Book.epub"), "not a zip").unwrap();
+    let mut library = place.open();
+    library.add_root(&place.path("books")).unwrap();
+    let report = scan(&mut library);
+    assert_eq!((report.added, report.problems.len()), (1, 1));
+    assert_eq!(titles(&library), ["Broken Book"]);
+    assert_eq!(library.items()[0].source(id::TITLE), Some(Source::Name));
+    assert!(scan(&mut library).problems.is_empty());
+}
+
+#[test]
+fn a_lost_cache_is_read_again_and_nothing_else_is_lost() {
+    let place = Place::new();
+    place.book("books/a.epub", "A", "X", "");
+    let mut library = place.library();
+    let item = library.items()[0].id;
+    library.set(item, &id::STATUS.into(), &["Done".into()]).unwrap();
+    drop(library);
+    for file in ["cache.db-wal", "cache.db-shm"] {
+        let _ = fs::remove_file(place.path("data").join(file));
+    }
+    fs::write(place.path("data/cache.db"), "this isn't a database, whatever its name says").unwrap();
+    let mut library = place.open();
+    assert_eq!((library.items()[0].title(), library.items()[0].value(id::STATUS)), ("a", &text("Done")));
+    assert_eq!(scan(&mut library), Report::default());
+    assert_eq!(library.items()[0].title(), "A");
+}
+
+#[test]
+fn properties_people_make_work_like_the_others() {
+    let place = Place::new();
+    place.book("books/a.epub", "A", "X", "<dc:subject>Sci-Fi</dc:subject>");
+    place.book("books/b.epub", "B", "Y", "<dc:subject>SF</dc:subject><dc:subject>Sci-fi</dc:subject>");
+    let mut library = place.library();
+    let [a, b] = [library.items()[0].id, library.items()[1].id];
+    for bad in ["", " title ", "x\ny"] {
+        assert!(library.define(bad, Kind::Text, &[]).is_err(), "{bad:?}");
+    }
+    assert!(library.define("Length", Kind::Duration, &[]).is_err());
+    let mood = library.define("Mood", Kind::List, &[ItemType::Book]).unwrap();
+    library.set(a, &mood, &["Calm".into(), "warm".into(), "WARM".into()]).unwrap();
+    library.set(b, &mood, &["calm".into()]).unwrap();
+    assert_eq!(library.item(a).unwrap().value(mood.as_str()).texts(), ["Calm", "warm"]);
+    assert_eq!(library.item(b).unwrap().value(mood.as_str()).texts(), ["Calm"], "spelled as it already is");
+    assert!(library.set(a, &id::SIZE.into(), &["1".into()]).is_err());
+    assert!(library.set(a, &id::RATING.into(), &["good".into()]).is_err());
+
+    let mut view = View::new("Calm", [ItemType::Book]);
+    let condition =
+        |p: &PropertyId, op, value: &str| Node::Condition(Condition { property: p.clone(), op, value: value.into() });
+    view.filter.children = vec![condition(&mood, Operator::Has, "calm"), condition(&mood, Operator::Contains, "cal")];
+    library.save_view(view.clone()).unwrap();
+    assert_eq!(library.rename_value(&mood, "calm", "Still").unwrap(), 2);
+    let shown = |library: &Library| {
+        let view = library.views().last().unwrap();
+        evaluate(view, library.catalog(), library.items(), "").order.len()
+    };
+    assert_eq!(shown(&library), 0, "`contains` still searches for those letters");
+    let mut saved = library.views().last().unwrap().clone();
+    assert_eq!(saved.filter.children[0], condition(&mood, Operator::Has, "Still"));
+    saved.filter.children.pop();
+    library.save_view(saved).unwrap();
+    assert_eq!(shown(&library), 2);
+
+    // What files say can be renamed too, and two names for one thing become one.
+    assert_eq!(library.rename_value(&id::GENRE.into(), "sci-fi", "SF").unwrap(), 2);
+    assert_eq!(library.item(b).unwrap().value(id::GENRE).texts(), ["SF"]);
+    library.reset(b, &id::GENRE.into()).unwrap();
+    assert_eq!(library.item(b).unwrap().value(id::GENRE).texts(), ["SF", "Sci-fi"]);
+
+    assert!(library.delete_property(&mood).is_err(), "a view uses it");
+    library.delete_view(view.id).unwrap();
+    assert!(library.delete_property(&mood).is_err(), "items have it");
+    library.reset(a, &mood).unwrap();
+    library.reset(b, &mood).unwrap();
+    library.rename_property(&mood, "Feeling").unwrap();
+    assert!(library.rename_property(&id::TITLE.into(), "Name").is_err());
+    library.delete_property(&mood).unwrap();
+    drop(library);
+    let library = place.open();
+    assert!(library.catalog().get(&mood).is_none());
+    assert_eq!(library.views().iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["Everything", "Books", "Movies"]);
+}
+
+#[test]
+fn a_backup_is_made_a_day_with_a_copy_anything_can_read() {
+    let place = Place::new();
+    place.book("books/a.epub", "A", "X", "");
+    let mut library = place.library();
+    let item = library.items()[0].id;
+    library.set(item, &id::RATING.into(), &["8".into()]).unwrap();
+    drop(library);
+    assert!(!place.path("data/backups").exists(), "nothing to back up the first time");
+    fs::create_dir_all(place.path("data/backups")).unwrap();
+    for day in 1..=9 {
+        fs::write(place.path(&format!("data/backups/library-2020-01-0{day}.db")), "").unwrap();
+    }
+    drop(place.open());
+    drop(place.open());
+    let copies = || {
+        fs::read_dir(place.path("data/backups"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some("db".as_ref()))
+    };
+    assert_eq!(copies().count(), 7);
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(place.path("data/backups/library.json")).unwrap()).unwrap();
+    assert_eq!(json["items"][0]["values"]["rating"], "8");
+    assert_eq!(json["items"][0]["values"]["author"][0], "X");
+    assert_eq!(json["items"][0]["edited"][0], "rating");
+    assert_eq!(json["views"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_library_from_a_newer_version_is_left_alone() {
+    let place = Place::new();
+    drop(place.library());
+    let db = Connection::open(place.path("data/library.db")).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    assert!(Library::open(&place.path("data")).is_err());
+}

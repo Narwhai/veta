@@ -1,0 +1,128 @@
+//! The databases' tables, and opening them.
+
+use std::path::Path;
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use super::backup::Backup;
+use super::{Error, Result, write_view};
+use crate::property::ItemType;
+use crate::query::View;
+
+const VERSION: i64 = 1;
+
+const V1: &str = "
+-- A removed folder stays, inactive, with its files: nothing typed is lost with it.
+CREATE TABLE roots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1))
+);
+CREATE TABLE items (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    added INTEGER NOT NULL
+) WITHOUT ROWID;
+-- Paths are relative to their folder, so a library moves by moving its folders.
+CREATE TABLE files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    root INTEGER NOT NULL REFERENCES roots(id),
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    fingerprint BLOB NOT NULL CHECK(length(fingerprint) = 32),
+    missing_since INTEGER,
+    UNIQUE(root, path)
+);
+CREATE INDEX files_item ON files(item);
+-- People's own. Veta's are in the code (see property.rs), so edits can't have a foreign key.
+CREATE TABLE properties (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    types TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(types))
+);
+-- What someone typed: a JSON list of strings, empty to hide what the files say.
+CREATE TABLE edits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    property TEXT NOT NULL,
+    stored TEXT NOT NULL CHECK(json_valid(stored)),
+    UNIQUE(item, property)
+);
+CREATE INDEX edits_property ON edits(property);
+CREATE TABLE views (
+    id TEXT PRIMARY KEY,
+    body TEXT NOT NULL CHECK(json_valid(body))
+);
+PRAGMA user_version = 1;";
+
+/// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
+/// back for the JSON copy that goes with it.
+pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
+    let mut db = Connection::open(dir.join("library.db"))?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let backup = match version {
+        0 => None,
+        _ => Backup::today(&db, dir)?,
+    };
+    prepare(&mut db)?;
+    Ok((db, backup))
+}
+
+/// Brings the tables up to date.
+pub(super) fn prepare(db: &mut Connection) -> Result<()> {
+    db.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    match version {
+        0 => {
+            tx.execute_batch(V1)?;
+            for (name, types) in
+                [("Everything", vec![]), ("Books", vec![ItemType::Book]), ("Movies", vec![ItemType::Movie])]
+            {
+                write_view(&tx, &View::new(name, types))?;
+            }
+        }
+        VERSION => {}
+        _ => return Err("This library needs a newer version of Veta.".into()),
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// What reading files gave, by their content. Any problem with it is solved by starting over.
+pub(super) fn open_cache(dir: Option<&Path>) -> Result<Connection> {
+    let prepare = |db: Connection| -> Result<Connection> {
+        db.busy_timeout(std::time::Duration::from_secs(2))?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             CREATE TABLE IF NOT EXISTS readings (
+                 fingerprint BLOB PRIMARY KEY,
+                 version INTEGER NOT NULL,
+                 meta TEXT,
+                 error TEXT
+             ) WITHOUT ROWID;",
+        )?;
+        db.query_row(
+            "SELECT count(fingerprint) + count(version) + count(meta) + count(error) FROM readings",
+            [],
+            |_| Ok(()),
+        )?;
+        Ok(db)
+    };
+    let Some(dir) = dir else {
+        return prepare(Connection::open_in_memory()?);
+    };
+    let path = dir.join("cache.db");
+    if let Ok(db) = Connection::open(&path).map_err(Error::from).and_then(prepare) {
+        return Ok(db);
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("cache.db{suffix}")));
+    }
+    prepare(Connection::open(&path)?)
+}

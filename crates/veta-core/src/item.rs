@@ -1,0 +1,243 @@
+//! An item: a book, a movie or an episode, whichever files it comes in.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::property::{Catalog, ItemType, PropertyId, id};
+use crate::value::{Value, natural, text_key};
+
+/// Values as stored, by property. What reading a file or its name gives.
+pub type Metadata = BTreeMap<PropertyId, Vec<String>>;
+
+/// Permanent and unique across libraries, so two of them can be merged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ItemId(pub(crate) Uuid);
+
+impl ItemId {
+    pub(crate) fn new() -> ItemId {
+        ItemId(Uuid::now_v7())
+    }
+
+    /// Reads an id written with `Display`.
+    pub fn parse(s: &str) -> Option<ItemId> {
+        Uuid::parse_str(s).ok().map(ItemId)
+    }
+}
+
+impl std::fmt::Display for ItemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub(crate) i64);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub id: FileId,
+    pub path: PathBuf,
+    pub size: u64,
+    /// When a scan first didn't find it, in seconds since the Unix epoch. A file in a folder
+    /// that can't be reached isn't missing.
+    pub missing_since: Option<i64>,
+}
+
+/// Where a value comes from, the most trusted first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// Someone typed it in Veta.
+    Edit,
+    /// The file's own metadata.
+    File,
+    /// Guessed from the file's name.
+    Name,
+    /// Worked out by Veta.
+    Computed,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub id: ItemId,
+    pub item_type: ItemType,
+    /// When its first file was put there, in seconds since the Unix epoch.
+    pub added: i64,
+    pub files: Vec<File>,
+    /// Properties edited on this item, in the order they were first set. An edit with no value
+    /// hides what the file says.
+    pub edited: Vec<PropertyId>,
+    values: HashMap<PropertyId, (Source, Value)>,
+}
+
+/// What an item is resolved from.
+pub(crate) struct Parts {
+    pub id: ItemId,
+    pub item_type: ItemType,
+    pub added: i64,
+    /// Each file with its own metadata and what its name says.
+    pub files: Vec<(File, Metadata, Metadata)>,
+    pub edits: Vec<(PropertyId, Vec<String>)>,
+}
+
+impl Item {
+    /// Takes each property from the first source that has it: an edit, a file, a file name.
+    /// Files that are there come before missing ones.
+    pub(crate) fn resolve(catalog: &Catalog, mut parts: Parts) -> Item {
+        parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
+        let mut values: HashMap<PropertyId, (Source, Value)> = HashMap::new();
+        let mut take = |source: Source, id: &PropertyId, stored: &[String]| {
+            let Some(property) = catalog.get(id) else { return };
+            if values.contains_key(id) {
+                return;
+            }
+            let value = property.kind.read(stored);
+            // An edit counts even when it's empty: it hides the sources after it.
+            if source == Source::Edit || !value.is_none() {
+                values.insert(id.clone(), (source, value));
+            }
+        };
+        for (id, stored) in &parts.edits {
+            take(Source::Edit, id, stored);
+        }
+        for (_, meta, _) in &parts.files {
+            meta.iter().for_each(|(id, stored)| take(Source::File, id, stored));
+        }
+        for (_, _, name) in &parts.files {
+            name.iter().for_each(|(id, stored)| take(Source::Name, id, stored));
+        }
+        let files: Vec<File> = parts.files.into_iter().map(|(f, _, _)| f).collect();
+        for (id, stored) in computed(&files, parts.item_type, parts.added) {
+            take(Source::Computed, &id, &stored);
+        }
+        // A book has a publication date and a movie a year; either answers for the other's.
+        if let Some((source, Value::Date(d))) = values.get(id::PUBLISHED).cloned() {
+            values.entry(id::YEAR.into()).or_insert((source, Value::Number(f64::from(d.year()))));
+        }
+        let edited = parts.edits.into_iter().map(|(id, _)| id).collect();
+        Item { id: parts.id, item_type: parts.item_type, added: parts.added, files, edited, values }
+    }
+
+    pub fn value(&self, id: &str) -> &Value {
+        self.values.get(id).map_or(&Value::None, |(_, v)| v)
+    }
+
+    pub fn source(&self, id: &str) -> Option<Source> {
+        self.values.get(id).map(|(s, _)| *s)
+    }
+
+    /// Its title, else its first file's name.
+    pub fn title(&self) -> &str {
+        match self.value(id::TITLE) {
+            Value::Text(s) => s,
+            _ => self.files.first().and_then(|f| f.path.file_stem()?.to_str()).unwrap_or("Untitled"),
+        }
+    }
+
+    /// Whether any of its files was there at the last scan.
+    pub fn is_available(&self) -> bool {
+        self.files.iter().any(|f| f.missing_since.is_none())
+    }
+
+    /// Whether every word (lowercased) appears in the title or in what one of `ids` shows.
+    pub fn matches(&self, catalog: &Catalog, ids: &[PropertyId], words: &[String]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let fields: Vec<String> = std::iter::once(self.title().to_lowercase())
+            .chain(
+                ids.iter().filter_map(|id| Some(catalog.get(id)?.kind.display(self.value(id.as_str())).to_lowercase())),
+            )
+            .collect();
+        words.iter().all(|w| fields.iter().any(|f| f.contains(w.as_str())))
+    }
+
+    /// Library order: by title, ignoring case and a leading article.
+    pub(crate) fn library_order(&self, other: &Item) -> std::cmp::Ordering {
+        natural(&title_key(self.title()), &title_key(other.title())).then_with(|| self.id.cmp(&other.id))
+    }
+}
+
+fn title_key(title: &str) -> String {
+    let key = text_key(title);
+    ["the ", "a ", "an "].iter().find_map(|a| key.strip_prefix(a)).map(str::to_owned).unwrap_or(key)
+}
+
+fn computed(files: &[File], item_type: ItemType, added: i64) -> Metadata {
+    let mut out = Metadata::new();
+    let mut set = |id: &str, stored: Vec<String>| {
+        if !stored.is_empty() {
+            out.insert(id.into(), stored);
+        }
+    };
+    let mut formats: Vec<String> =
+        files.iter().filter_map(|f| f.path.extension()?.to_str()).map(str::to_uppercase).collect();
+    formats.sort();
+    formats.dedup();
+    let folder = files.first().and_then(|f| f.path.parent()?.to_str());
+    set(id::TYPE, vec![item_type.label().into()]);
+    set(id::ADDED, vec![crate::value::PartialDate::from_unix(added).to_string()]);
+    set(id::FORMAT, formats);
+    set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());
+    set(id::SIZE, vec![files.iter().map(|f| f.size).sum::<u64>().to_string()]);
+    set(id::FILES, vec![files.len().to_string()]);
+    out
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// An item with these values and one file named after its title.
+    pub(crate) fn item(item_type: ItemType, values: &[(&str, &[&str])]) -> Item {
+        let stored = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let meta: Metadata = values.iter().map(|(id, v)| ((*id).into(), stored(v))).collect();
+        let file = File { id: FileId(1), path: "/m/file.epub".into(), size: 10, missing_since: None };
+        let parts =
+            Parts { id: ItemId::new(), item_type, added: 0, files: vec![(file, meta, Metadata::new())], edits: vec![] };
+        Item::resolve(&Catalog::default(), parts)
+    }
+
+    #[test]
+    fn an_edit_beats_the_file_which_beats_its_name() {
+        let meta = |pairs: &[(&str, &str)]| -> Metadata {
+            pairs.iter().map(|(id, v)| ((*id).into(), vec![v.to_string()])).collect()
+        };
+        let file =
+            |n, missing_since| File { id: FileId(n), path: format!("/m/{n}.mkv").into(), size: 5, missing_since };
+        let parts = Parts {
+            id: ItemId::new(),
+            item_type: ItemType::Movie,
+            added: 0,
+            files: vec![
+                (file(1, Some(9)), meta(&[("title", "Gone"), ("resolution", "2160p")]), Metadata::new()),
+                (
+                    file(2, None),
+                    meta(&[("title", "From the file"), ("genre", "Drama")]),
+                    meta(&[("title", "x"), ("year", "1972")]),
+                ),
+            ],
+            edits: vec![("title".into(), vec!["Mine".into()]), ("genre".into(), vec![])],
+        };
+        let item = Item::resolve(&Catalog::default(), parts);
+        assert_eq!((item.title(), item.source("title")), ("Mine", Some(Source::Edit)));
+        assert_eq!(
+            (item.value("genre"), item.source("genre")),
+            (&Value::None, Some(Source::Edit)),
+            "hidden by an empty edit"
+        );
+        assert_eq!((item.value("year"), item.source("year")), (&Value::Number(1972.0), Some(Source::Name)));
+        assert_eq!(item.value("resolution"), &Value::Text("2160p".into()), "a missing file still fills gaps");
+        assert_eq!(item.value("size"), &Value::Number(10.0));
+        assert!(item.is_available());
+    }
+
+    #[test]
+    fn a_book_gets_its_year_from_its_date() {
+        let book = item(ItemType::Book, &[("title", &["Solenoid"]), ("published", &["2022-10"])]);
+        assert_eq!(book.value("year"), &Value::Number(2022.0));
+    }
+}
