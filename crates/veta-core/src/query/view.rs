@@ -56,6 +56,19 @@ pub enum Layout {
 #[serde(transparent)]
 pub struct ViewId(pub(crate) Uuid);
 
+impl ViewId {
+    /// Reads an id written with `Display`.
+    pub fn parse(s: &str) -> Option<ViewId> {
+        Uuid::parse_str(s).ok().map(ViewId)
+    }
+}
+
+impl std::fmt::Display for ViewId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub id: ViewId,

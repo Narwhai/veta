@@ -1,0 +1,239 @@
+//! What the active view lists: a grid of pictures or a table, in groups if it has them. Only the
+//! rows on screen are built, and one stays as built until something in it changes.
+
+use rune::{Align, GrowthSpec, ImageId, ScrollPos, ScrollSpec, memo};
+use veta_core::query::{Layout, Section};
+
+use super::*;
+use crate::app::Menu;
+
+pub const CARD_GAP: f32 = 20.0;
+const PAD: f32 = 20.0;
+const HEADER_H: f32 = 38.0;
+/// A card's height below its picture: two lines of title and one more.
+const CARD_TEXT: f32 = 62.0;
+const PORTRAIT: f32 = 2.0 / 3.0;
+const WIDE: f32 = 16.0 / 9.0;
+
+pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
+    if s.library.items().is_empty() {
+        return welcome(s, p);
+    }
+    if s.shown.order.is_empty() {
+        let (title, detail) = match s.search.text.trim() {
+            "" => ("Nothing here yet", format!("Nothing in the library matches the filters of “{}”.", s.view().name)),
+            words => ("No matches", format!("Nothing in “{}” matches “{words}”.", s.view().name)),
+        };
+        return message(None, title, &detail, p);
+    }
+    let grid = s.view().layout == Layout::Grid;
+    // Rounded, so a window dragged wider rebuilds the cards every few points instead of each one.
+    let width = cx.layout_with("items", |r| (r[2] / 4.0).round() * 4.0).unwrap_or(900.0);
+    let inner = width - 2.0 * PAD;
+    let card_w = (inner - CARD_GAP * (s.columns - 1) as f32) / s.columns as f32;
+    let ratio = if s.is_wide() { WIDE } else { PORTRAIT };
+    let estimate = if grid { card_w / ratio + CARD_TEXT + CARD_GAP } else { table::ROW_H };
+    let p = *p;
+    let look = (s.prefs.theme.id(), p.dark);
+    let rows = col()
+        .key("rows")
+        .w_full()
+        .px(if grid { PAD } else { table::PAD })
+        .pt(if grid { 4.0 } else { 0.0 })
+        .pb(24.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            s.rows.len(),
+            estimate,
+            |s: &App, n| row_key(s, s.rows[n]).into(),
+            move |s: &App, n| {
+                let key = row_key(s, s.rows[n]);
+                match s.rows[n] {
+                    Row::Header(g) => {
+                        let section = &s.shown.sections[g];
+                        let open = !s.collapsed.contains(&section.title);
+                        memo(key.clone(), (s.version, open, look), || header(key, section, open, &p))
+                    }
+                    Row::Grid { start, section } => {
+                        let cards = s.cards(start, section);
+                        let version = (s.version, card_w.to_bits(), selected_in(s, cards), pictures(s, cards), look);
+                        memo(key.clone(), version, || {
+                            let cards = s
+                                .cards(start, section)
+                                .iter()
+                                .map(|&i| card(s, &s.library.items()[i], card_w, ratio, &p));
+                            row().key(key).w_full().gap(CARD_GAP).pb(CARD_GAP).items_start().children(cards)
+                        })
+                    }
+                    Row::Item { index, .. } => {
+                        let is_selected = selected_in(s, &[index]).is_some();
+                        let version = (s.version, is_selected, width.to_bits(), look);
+                        memo(key.clone(), version, || {
+                            table::item_row(s, key, &s.library.items()[index], n, is_selected, &p)
+                        })
+                    }
+                }
+            },
+        )
+        .virtual_rows_version(s.version);
+    let viewport = col()
+        .key("items")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_margin(HEADER_H)
+        .on_scroll_offset({
+            let at = s.scroll.clone();
+            move |pos: ScrollPos| {
+                at.set(pos.offset);
+            }
+        })
+        .on_layout_tx(move |s: &mut App, r, tx: &mut Tx| {
+            // Refitting the columns moves every card: land it at once instead of sliding.
+            tx.instant();
+            s.set_grid_width(r[2] - 2.0 * PAD);
+        });
+    if grid { viewport.child(rows) } else { table::framed(s, viewport, rows, width, &p) }
+}
+
+/// Which of `items` is selected.
+fn selected_in(s: &App, items: &[usize]) -> Option<usize> {
+    let selected = s.selected?;
+    items.iter().copied().find(|&i| s.library.items()[i].id == selected)
+}
+
+/// The pictures cards show, so they're built again when one arrives.
+fn pictures(s: &App, items: &[usize]) -> Vec<Option<ImageId>> {
+    let shown = |i: &usize| s.art.as_ref()?.shown(s.library.items()[*i].main_file()?);
+    items.iter().map(shown).collect()
+}
+
+fn header(key: String, section: &Section, open: bool, p: &Palette) -> El {
+    let title = section.title.clone();
+    let keep = key.clone();
+    let turn = if open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+    row()
+        .key(key)
+        .w_full()
+        .h(HEADER_H)
+        .gap(8.0)
+        .center_y()
+        .fill(p.bg)
+        .sticky_top(0.0)
+        .stuck_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 0.0, spread: 0.0, color: p.ui.alpha(0.8), inset: false })
+        .role("button")
+        .expanded(open)
+        .label(format!("{title}, {}", section.items.len()))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            s.toggle_group(&title);
+            tx.keep_on_screen(&keep);
+        })
+        .child(icon(&rune_kit::glyphs::TRIANGLE_RIGHT, 12.0).color(p.tx3).icon_rotation(turn).motion(SNAPPY))
+        .child(
+            text(section.title.clone())
+                .font(GROUP)
+                .color(if section.value.is_none() { p.tx3 } else { p.tx })
+                .truncate()
+                .shrink(),
+        )
+        .child(text(section.items.len().to_string()).font(NUM).color(p.tx3))
+}
+
+fn card(s: &App, item: &Item, width: f32, ratio: f32, p: &Palette) -> El {
+    let id = item.id;
+    let under = byline(item);
+    let words = search_words(s);
+    let open = el()
+        .key("open")
+        .pin(None, None, Some(8.0), Some(8.0))
+        .size(34.0, 34.0)
+        .radius(17.0)
+        .center()
+        .fill(p.accent)
+        .group_opacity(0.0, 1.0)
+        .hover(Color::WHITE.alpha(0.14))
+        .press_scale(0.92)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(format!("Open {}", item.title()))
+        .help("Open in its app")
+        .on_press(move |s: &mut App| s.open(id))
+        .child(icon(&icons::OPEN, 15.0).color(p.on_accent));
+    let is_selected = s.selected == Some(id);
+    let mut art = artwork(picture(s, item), item, ratio, p).w_full();
+    if is_selected {
+        art = art.border(2.0, p.accent);
+    }
+    let art = match item.is_available() {
+        true => art
+            .child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(4.0)
+                    .fill(Color::WHITE.alpha(0.07))
+                    .group_opacity(0.0, 1.0),
+            )
+            .child(open),
+        false => art,
+    };
+    let missing = (!item.is_available()).then(|| text("Not found").font(SMALL).color(p.red));
+    col()
+        .key(format!("card-{id}"))
+        .w(width)
+        .gap(2.0)
+        .hover_group()
+        .cursor(Cursor::Pointer)
+        .role("link")
+        .label(if under.is_empty() { item.title().to_owned() } else { format!("{}, {under}", item.title()) })
+        .on_press(move |s: &mut App| s.show_item(id))
+        .on_secondary_press(move |s: &mut App, at, _| {
+            s.selected = Some(id);
+            s.menu = Some((Menu::Item(id), at));
+        })
+        .child(art)
+        .child(el().h(6.0))
+        .child(marked(text(item.title().to_owned()), item.title(), &words, p).font(TITLE).color(p.tx).max_lines(2))
+        .children(
+            (!under.is_empty())
+                .then(|| marked(text(under.clone()), &under, &words, p).font(SMALL).color(p.tx3).truncate()),
+        )
+        .children(missing)
+}
+
+fn welcome(s: &App, p: &Palette) -> El {
+    if s.scan.is_some() {
+        return message(
+            None,
+            "Looking through your folders…",
+            "Books and movies show up here once they've been read.",
+            p,
+        );
+    }
+    let (title, detail) = match s.library.roots().is_empty() {
+        true => (
+            "Add your first folder",
+            "Pick a folder of ebooks or movies, or drop one here. Veta only reads your files; it never moves or changes them.",
+        ),
+        false => {
+            ("Nothing found yet", "Your folders have no ebooks (EPUB) or videos that Veta knows. Add another folder?")
+        }
+    };
+    let add = button("welcome-add", &icons::FOLDER, "Add folder…", true, p)
+        .on_press(|s: &mut App, tx: &mut Tx| s.choose_folder(tx));
+    message(Some(add), title, detail, p)
+}
+
+fn message(action: Option<El>, title: &str, detail: &str, p: &Palette) -> El {
+    col()
+        .key("message")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .gap(8.0)
+        .pb(60.0)
+        .child(text(title.to_owned()).key("message-title").font(HEADING).color(p.tx))
+        .child(text(detail.to_owned()).font(BODY).color(p.tx3).max_w(380.0).wrap().align(Align::Center))
+        .children(action.map(|a| el().pt(10.0).child(a)))
+}

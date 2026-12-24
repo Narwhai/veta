@@ -131,7 +131,13 @@ impl Library {
             used.entry(text_key(value)).or_insert((0, value));
         }
         let mut used: Vec<(usize, &str)> = used.into_values().collect();
-        used.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::value::natural(&text_key(a.1), &text_key(b.1))));
+        // Suggestions nobody has used keep the order they're given in.
+        let place =
+            |v: &str| property.suggestions().iter().position(|s| text_key(s) == text_key(v)).unwrap_or(usize::MAX);
+        used.sort_by(|(count_a, a), (count_b, b)| {
+            let by_name = || crate::value::natural(&text_key(a), &text_key(b));
+            count_b.cmp(count_a).then(place(a).cmp(&place(b))).then_with(by_name)
+        });
         used.into_iter().map(|(_, v)| v.to_owned()).collect()
     }
 

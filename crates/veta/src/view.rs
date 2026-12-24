@@ -1,0 +1,370 @@
+//! The window: the sidebar of views, and beside it the active view, an item's page or settings.
+
+mod content;
+mod filters;
+mod item;
+mod menus;
+mod properties;
+mod settings;
+mod sidebar;
+mod table;
+mod toolbar;
+
+use rune::{
+    Color, Cursor, Cx, El, Icon, Image, PointerButton, Spring, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
+};
+use rune_kit::{Kit, PaletteSeed, TextInput};
+use veta_core::item::Item;
+use veta_core::property::{ItemType, id};
+use veta_core::value::{Kind, Value};
+
+use crate::app::{App, Page, Row};
+use crate::icons;
+use crate::palette::Palette;
+
+pub use content::CARD_GAP;
+pub use filters::start_filter;
+
+/// The smallest window the app lays out in.
+pub const MIN_SIZE: (f32, f32) = (760.0, 460.0);
+const SNAPPY: Spring = Spring::new(0.25, 0.0);
+
+const PAGE_TITLE: TextStyle = TextStyle::new(27.0, 700.0);
+const VIEW_TITLE: TextStyle = TextStyle::new(17.0, 650.0);
+const HEADING: TextStyle = TextStyle::new(15.0, 600.0);
+const TITLE: TextStyle = TextStyle::new(13.0, 500.0);
+const BODY: TextStyle = TextStyle::new(13.0, 400.0);
+const GROUP: TextStyle = TextStyle::new(12.5, 600.0);
+const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
+const NUM: TextStyle = TextStyle::new(11.5, 400.0).features("'tnum' 1");
+
+pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    let p = s.prefs.theme.palette(s.prefs.appearance.dark(cx.system_dark()));
+    let kit = Kit::from_palette(PaletteSeed { bg: p.bg2, fg: p.tx, accent: p.accent });
+    let mut layer = Vec::new();
+    let page = match (s.page, s.open_item()) {
+        (Page::Item(_), Some(found)) => item::page(s, found, &p, &kit, &mut layer),
+        (Page::Settings, _) => settings::page(s, &p, &kit),
+        _ => col()
+            .w_full()
+            .h_full()
+            .child(toolbar::toolbar(s, &p, cx, &kit, &mut layer))
+            .child(content::content(s, &p, cx)),
+    };
+    let body = row()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(p.bg)
+        .child(sidebar::sidebar(s, &p, &kit))
+        .child(col().key("page").grow(1.0).shrink().min_w(0.0).h_full().child(page))
+        // The mouse's back button, anywhere a control doesn't take it.
+        .pointer_buttons([PointerButton::Back])
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            if tx.button() == PointerButton::Back && s.page != Page::View {
+                s.go_back(tx);
+            }
+        })
+        .accepts_files(|path| path.is_dir())
+        .on_drop_files(|s: &mut App, files, _| s.add_folders(files.iter().cloned()));
+    layer.extend(notice(s, &p));
+    menus::menu(s, &kit, &mut layer);
+    rune_kit::root(body, layer)
+}
+
+/// What the app has to say, at the bottom of the window until it's dismissed.
+fn notice(s: &App, p: &Palette) -> Option<El> {
+    let notice = s.notice.as_ref()?;
+    let button = |key: &'static str, label: &'static str, ink: Color| {
+        text(label)
+            .key(key)
+            .font(TITLE)
+            .color(ink)
+            .px(8.0)
+            .py(4.0)
+            .radius(4.0)
+            .hover(p.ui.alpha(0.5))
+            .cursor(Cursor::Pointer)
+            .role("button")
+    };
+    let undo = notice
+        .undo
+        .is_some()
+        .then(|| button("notice-undo", "Undo", p.accent).on_press(|s: &mut App, tx: &mut Tx| s.undo_delete(tx)));
+    let toast = row()
+        .key("notice")
+        .role("alert")
+        .max_w(620.0)
+        .py(8.0)
+        .pl(14.0)
+        .pr(8.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .fill(p.bg2)
+        .border(1.0, p.ui)
+        .shadow(0.0, 8.0, Color::BLACK.alpha(0.22))
+        .child(text(notice.text.clone()).key("notice-text").font(BODY).color(p.tx).wrap().shrink())
+        .children(undo)
+        .child(button("notice-dismiss", "Dismiss", p.tx2).on_press(|s: &mut App| s.notice = None));
+    Some(row().key("notice-row").pin(Some(24.0), None, Some(24.0), Some(20.0)).justify_center().child(toast))
+}
+
+/// A row's key: unique per group, since an item can be in several.
+pub fn row_key(s: &App, row: Row) -> String {
+    let within = |section: Option<usize>| section.map_or(String::new(), |n| format!("-in{n}"));
+    match row {
+        Row::Header(n) => format!("group{n}"),
+        Row::Grid { start, section } => format!("cards{start}{}", within(section)),
+        Row::Item { index, section } => format!("row-{}{}", s.library.items()[index].id, within(section)),
+    }
+}
+
+// What an item looks like
+
+fn type_icon(t: ItemType) -> &'static Icon {
+    match t {
+        ItemType::Book => &icons::BOOK,
+        ItemType::Movie => &icons::MOVIE,
+        ItemType::Episode => &icons::EPISODE,
+        ItemType::Video => &icons::VIDEO,
+    }
+}
+
+/// The line under a title: who wrote it, when it's from, which episode it is.
+fn byline(item: &Item) -> String {
+    let shown = |id: &str, kind: Kind| Some(kind.display(item.value(id))).filter(|s| !s.is_empty());
+    let parts = match item.item_type {
+        ItemType::Book => vec![shown(id::AUTHOR, Kind::List)],
+        ItemType::Movie => vec![shown(id::YEAR, Kind::Number), shown(id::DIRECTOR, Kind::List)],
+        ItemType::Episode => {
+            let number = |id: &str, letter: &str| shown(id, Kind::Number).map(|n| format!("{letter}{n}"));
+            let place: Vec<String> =
+                [number(id::SEASON, "S"), number(id::EPISODE, "E")].into_iter().flatten().collect();
+            vec![shown(id::SERIES, Kind::Text), Some(place.join(" ")).filter(|s| !s.is_empty())]
+        }
+        ItemType::Video => vec![shown(id::DURATION, Kind::Duration), shown(id::YEAR, Kind::Number)],
+    };
+    parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
+}
+
+fn picture(s: &App, item: &Item) -> Option<Image> {
+    s.art.as_ref()?.get(item.main_file()?).filter(|i| i.error().is_none())
+}
+
+/// An item's picture cropped to a box `ratio` times as wide as it's high, or its type's icon while
+/// it loads or when there is none. The caller sizes it.
+fn artwork(image: Option<Image>, item: &Item, ratio: f32, p: &Palette) -> El {
+    let base = el().aspect_ratio(ratio).radius(4.0).fill(p.ui.alpha(0.45));
+    let base = if item.is_available() { base } else { base.opacity(0.4) };
+    match image {
+        Some(image) => base.pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => base.center().child(icon(type_icon(item.item_type), 30.0).color(p.tx3)),
+    }
+}
+
+/// The parts of `content` that `words` (lowercased) match, marked.
+fn marked(e: El, content: &str, words: &[String], p: &Palette) -> El {
+    // Lowercasing can change a letter's length in bytes, so only text it leaves alone is marked.
+    let folded = content.to_lowercase();
+    if folded.len() != content.len() {
+        return e;
+    }
+    let found = words
+        .iter()
+        .filter(|w| !w.is_empty())
+        .flat_map(|w| folded.match_indices(w.as_str()).map(|(at, m)| at..at + m.len()));
+    let marks = found.filter(|r| content.is_char_boundary(r.start) && content.is_char_boundary(r.end));
+    e.text_highlights(marks.map(|r| rune::TextHighlight::new(r, p.accent.alpha(0.28))).collect::<Vec<_>>())
+}
+
+fn search_words(s: &App) -> Vec<String> {
+    s.search.text.split_whitespace().map(str::to_lowercase).collect()
+}
+
+// Controls
+
+fn icon_button(key: impl Into<String>, glyph: &'static Icon, help: &str, p: &Palette) -> El {
+    el().key(key.into())
+        .size(24.0, 24.0)
+        .radius(4.0)
+        .center()
+        .hover(p.ui.alpha(0.6))
+        .press(p.ui)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(help.to_owned())
+        .help(help.to_owned())
+        .child(icon(glyph, 14.0).color(p.tx3))
+}
+
+/// A button with a word on it. The main one on a page is filled with the accent.
+fn button(key: impl Into<String>, glyph: &'static Icon, label: &str, main: bool, p: &Palette) -> El {
+    let (fill, ink, glyph_ink) =
+        if main { (p.accent, p.on_accent, p.on_accent) } else { (p.ui.alpha(0.45), p.tx, p.tx2) };
+    row()
+        .key(key.into())
+        .h(30.0)
+        .px(12.0)
+        .gap(7.0)
+        .radius(5.0)
+        .center_y()
+        .fill(fill)
+        .hover(if main { Color::WHITE.alpha(0.12) } else { p.ui.alpha(0.6) })
+        .press_scale(0.98)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .focusable(true)
+        .label(label.to_owned())
+        .child(icon(glyph, 14.0).color(glyph_ink))
+        .child(text(label.to_owned()).font(TITLE).color(ink))
+}
+
+fn back_button(s: &App, p: &Palette) -> El {
+    let to = if s.page == Page::View { "Back".to_owned() } else { s.view().name.clone() };
+    row()
+        .key("back")
+        .self_start()
+        .h(28.0)
+        .pl(6.0)
+        .pr(10.0)
+        .gap(4.0)
+        .radius(4.0)
+        .center_y()
+        .hover(p.ui.alpha(0.45))
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label("Back")
+        .help("Back (Esc)")
+        .on_press(|s: &mut App, tx: &mut Tx| s.go_back(tx))
+        .child(icon(&icons::BACK, 16.0).color(p.tx2))
+        .child(text(to).font(TITLE).color(p.tx2))
+}
+
+/// One pill per option, the current one tinted. Options with an icon show it alone.
+fn segments(
+    key: &'static str,
+    options: &[(&'static str, &'static str, Option<&'static Icon>)],
+    current: &str,
+    p: &Palette,
+    choose: impl Fn(&mut App, &str) + Clone + 'static,
+) -> El {
+    let mut bar = row()
+        .key(key)
+        .h(28.0)
+        .padding(2.0)
+        .gap(2.0)
+        .radius(5.0)
+        .fill(p.track.alpha(0.45))
+        .role("radiogroup")
+        .label(key)
+        .focus_group();
+    for &(value, label, glyph) in options {
+        let on = value == current;
+        let choose = choose.clone();
+        let ink = if on { p.selected } else { p.tx2 };
+        let option = row()
+            .key(format!("{key}-{value}"))
+            .h(24.0)
+            .px(if glyph.is_some() { 7.0 } else { 10.0 })
+            .radius(4.0)
+            .center()
+            .fill(if on { p.selected.alpha(if p.dark { 0.24 } else { 0.18 }) } else { p.bg.alpha(0.0) })
+            .hover(p.track.alpha(0.3))
+            .cursor(Cursor::Pointer)
+            .role("radio")
+            .checked(on)
+            .focusable(true)
+            .label(label)
+            .motion(SNAPPY)
+            .on_press(move |s: &mut App| choose(s, value));
+        bar = bar.child(match glyph {
+            Some(glyph) => option.help(label).child(icon(glyph, 15.0).color(ink)),
+            None => option.child(text(label).font(TITLE).color(ink)),
+        });
+    }
+    bar
+}
+
+fn menu_row(key: impl Into<String>, glyph: &'static Icon, label: &str, p: &Palette) -> El {
+    row()
+        .key(key.into())
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(4.0)
+        .hover(p.ui.alpha(0.35))
+        .press(p.ui.alpha(0.6))
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label.to_owned())
+        .child(icon(glyph, 14.0).color(p.tx2))
+        .child(text(label.to_owned()).font(BODY).color(p.tx2))
+}
+
+/// A row that's on or off, with its check mark.
+fn check_row(key: String, label: &str, on: bool, p: &Palette) -> El {
+    let mark = icon(&rune_kit::glyphs::CHECK_SMALL, 14.0).color(p.accent).opacity(if on { 1.0 } else { 0.0 });
+    row()
+        .key(key)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(4.0)
+        .hover(p.ui.alpha(0.35))
+        .cursor(Cursor::Pointer)
+        .role("checkbox")
+        .checked(on)
+        .label(label.to_owned())
+        .child(el().w(14.0).center().child(mark))
+        .child(text(label.to_owned()).font(BODY).color(if on { p.tx } else { p.tx2 }).grow(1.0).shrink().truncate())
+}
+
+fn hint(s: &str, p: &Palette) -> El {
+    text(s.to_owned()).font(SMALL).color(p.tx3).wrap().w_full().px(4.0).py(4.0)
+}
+
+fn divider(p: &Palette) -> El {
+    el().w_full().h(1.0).fill(p.ui.alpha(0.6))
+}
+
+/// A field for a name that's being changed: Enter saves it, Escape doesn't, leaving saves it.
+fn name_field(
+    edit: &rune::TextEdit,
+    label: &str,
+    kit: &Kit,
+    input: impl Fn(&mut App) -> &mut rune::TextEdit + 'static,
+    finish: fn(&mut App),
+    cancel: fn(&mut App),
+) -> El {
+    TextInput::new(edit)
+        .label(label.to_owned())
+        .width(None)
+        .height(26.0)
+        .on_edit(input)
+        .on_submit(move |s: &mut App, _| finish(s))
+        .on_focus_change(move |s: &mut App, focused, _| {
+            if !focused {
+                finish(s);
+            }
+        })
+        .on_key(move |s: &mut App, ev, _| {
+            let is_escape = ev.key == rune::Key::Escape;
+            if is_escape {
+                cancel(s);
+            }
+            is_escape
+        })
+        .build(kit)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+}
+
+/// Text for a value in a table or a menu, `None` when it has none.
+fn shown(kind: Kind, value: &Value) -> Option<String> {
+    Some(kind.display(value)).filter(|s| !s.is_empty())
+}

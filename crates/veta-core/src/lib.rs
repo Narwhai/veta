@@ -9,4 +9,4 @@ pub mod query;
 pub mod scan;
 pub mod value;
 
-pub use library::{Error, Library, Report, Result, Root, RootId};
+pub use library::{Artwork, Error, Library, Report, Result, Root, RootId};

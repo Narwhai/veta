@@ -42,9 +42,10 @@ dates when loaded. A date is as precise as its source: a year, a month or a day.
 
 - `library.db` (SQLite) is the source of truth: folders, items, files, edits, properties and views.
   File paths are relative to their folder, so moving a library is moving its folders.
-- `cache.db` holds what reading each file gave, by fingerprint. Deleting it only costs a scan.
-- `backups/` has a copy of `library.db` for each of the last seven days it was opened, and
-  `library.json`, which anything can read.
+- `cache.db` holds what reading each file gave, by fingerprint, and its cover or still. Deleting it
+  only costs the time to make them again.
+- `backups/` has a copy of `library.db` for each of the last seven days it was opened, one from
+  before each upgrade of its tables, and `library.json`, which anything can read.
 
 Everything is loaded into memory and queried there, as in Peri. Don't open the live database from a
 synced or network folder: SQLite can't lock it reliably there.
@@ -53,12 +54,22 @@ Veta's own properties are in the code and people's are rows, but both are found 
 alike. Renaming a value also rewrites the views that name it, in the same transaction, which is why
 views are in the database and values need no ids of their own.
 
+## The app
+
+It holds a `Library` and draws from it. Scans and pictures run on threads that hand back results the
+window takes when it's woken, so nothing waits for a disk. A view being changed is shown at once and
+saved half a second after the last change.
+
+Books show their cover. Films have none until online matching brings posters, so they show a frame
+from a fifth of the way in, and a view without books has wide cards for them. A view with both
+crops everything to a book's shape.
+
 ## Not built yet
 
 In the order planned:
 
-1. The app, in Rune: views, item pages, editing. Peri's property editor, bulk edit and type changes
-   carry over with it.
+1. Editing several items at once, renaming a value everywhere (the core does it already), changing
+   a property's kind, and merging two items by hand.
 2. Calibre import. Online matching: TMDB (attribution, a 6-month limit on caching, nothing AI may
    use) and Open Library (3 requests a second when the app says who it is).
 3. People as records, so one person can be an author, a director and a composer.

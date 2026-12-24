@@ -7,12 +7,27 @@ for music.
 
 Your files are only read, never moved, renamed or changed.
 
-**Status:** the library core works, with a command-line tool to drive it. There's no app yet. See
+**Status:** early. The app shows ebooks (EPUB) and videos, and opens them in your usual apps. See
 [docs/design.md](docs/design.md) for the design, the decisions behind it and what's next.
 
-## Try it
+## Run
 
-Building needs Rust 1.95 or newer. Reading videos needs `ffprobe`, which comes with FFmpeg.
+Building needs Rust 1.95 or newer, and on Linux `libxkbcommon` and `wayland`. Reading videos needs
+FFmpeg (`ffprobe` and `ffmpeg`).
+
+```sh
+cargo run --release -p veta
+```
+
+- **Views** are in the sidebar. Each keeps its own types, filters, sorts, grouping and layout.
+  Right-click one to rename, duplicate or delete it, and drag to reorder.
+- **An item's page** has its properties. Press a value to change it. An edited one can go back to
+  what the file says, and the file itself is never touched. *Add property* takes one of yours or
+  makes a new one.
+- **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
+  Ctrl+O opens the file, Escape goes back.
+
+There's a command-line tool for the same library, too:
 
 ```sh
 cargo run --release -p veta-cli -- add ~/Books ~/Videos
@@ -23,7 +38,7 @@ cargo run --release -p veta-cli -- show solenoid
 ```
 
 The library is kept in `~/.local/share/veta` on Linux, `~/Library/Application Support/veta` on
-macOS and `%APPDATA%\veta` on Windows. `--data` or `VETA_DATA` puts it elsewhere.
+macOS and `%APPDATA%\veta` on Windows. `VETA_DATA` puts it elsewhere.
 
 ## Licence
 

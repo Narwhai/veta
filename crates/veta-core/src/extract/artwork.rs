@@ -27,9 +27,13 @@ fn cover(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     let unreadable = |e: rbook::ebook::errors::EbookError| Failure::File(e.to_string());
     let epub = Epub::options().skip_spine(true).skip_toc(true).open(path).map_err(unreadable)?;
     let manifest = epub.manifest();
-    // Some books only say so in the file's name.
-    let named = || manifest.images().find(|i| i.href().as_str().to_lowercase().contains("cover"));
-    let Some(image) = manifest.cover_image().or_else(named) else { return Ok(None) };
+    // EPUB 2's cover is an item's id, but some books give its path.
+    let given = epub.metadata().by_property("cover").next().map(|m| m.value().to_owned());
+    let by_path =
+        || manifest.images().find(|i| given.as_ref().is_some_and(|g| i.href().as_str().ends_with(g.as_str())));
+    let is_cover = |s: &str| s.to_lowercase().contains("cover");
+    let by_name = || manifest.images().find(|i| is_cover(i.id()) || is_cover(i.href().as_str()));
+    let Some(image) = manifest.cover_image().or_else(by_path).or_else(by_name) else { return Ok(None) };
     Ok(image.read_bytes().ok().and_then(|bytes| shrink(&bytes)))
 }
 

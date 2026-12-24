@@ -34,6 +34,19 @@ impl Place {
 
     /// Writes a small EPUB. `extra` goes in its metadata.
     fn book(&self, path: &str, title: &str, author: &str, extra: &str) -> PathBuf {
+        self.package(path, title, author, extra, "", &[])
+    }
+
+    /// Writes an EPUB with more in its manifest, and the files that names.
+    fn package(
+        &self,
+        path: &str,
+        title: &str,
+        author: &str,
+        extra: &str,
+        manifest: &str,
+        files: &[(&str, &[u8])],
+    ) -> PathBuf {
         let full = self.path(path);
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         let mut zip = zip::ZipWriter::new(fs::File::create(&full).unwrap());
@@ -52,7 +65,7 @@ impl Place {
                     r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
                     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">x</dc:identifier>
                     <dc:title>{title}</dc:title><dc:creator>{author}</dc:creator><dc:language>en-GB</dc:language>{extra}
-                    </metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>
+                    </metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>{manifest}</manifest>
                     <spine><itemref idref="a"/></spine></package>"#
                 ),
             ),
@@ -60,6 +73,10 @@ impl Place {
         ] {
             zip.start_file(name, options).unwrap();
             zip.write_all(text.as_bytes()).unwrap();
+        }
+        for (name, bytes) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
         full
@@ -392,6 +409,30 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
 }
 
 #[test]
+fn covers_are_found_however_a_book_names_them() {
+    let place = Place::new();
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(20, 30).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+    let item =
+        |id: &str, href: &str, more: &str| format!(r#"<item id="{id}" href="{href}" media-type="image/png" {more}/>"#);
+    for (name, extra, manifest, found) in [
+        ("epub3", "", item("a1", "p1.png", r#"properties="cover-image""#), true),
+        ("epub2", r#"<meta name="cover" content="a1"/>"#, item("a1", "p1.png", ""), true),
+        ("by-path", r#"<meta name="cover" content="p1.png"/>"#, item("a1", "p1.png", ""), true),
+        ("by-id", "", item("coverimagestandard", "p1.png", ""), true),
+        ("none", "", item("a1", "p1.png", ""), false),
+    ] {
+        let path = format!("books/{name}.epub");
+        place.package(&path, name, "X", extra, &manifest, &[("p1.png", picture.get_ref())]);
+        let mut library = place.open();
+        library.add_root(&place.path("books")).unwrap();
+        scan(&mut library);
+        let item = library.items().iter().find(|i| i.title() == name).unwrap();
+        assert_eq!(library.artwork().unwrap().get(item.main_file().unwrap()).unwrap().is_some(), found, "{name}");
+    }
+}
+
+#[test]
 fn a_book_has_a_cover_that_is_read_once() {
     let place = Place::new();
     place.book("books/a.epub", "A", "X", "");
@@ -413,7 +454,7 @@ fn values_in_use_are_offered_most_used_first() {
     assert_eq!(library.choices(&id::GENRE.into()), ["SF", "Drama", "Horror"]);
     let item = library.items()[0].id;
     library.set(item, &id::STATUS.into(), &["finished".into()]).unwrap();
-    assert_eq!(library.choices(&id::STATUS.into()), ["finished", "Dropped", "In progress", "Planned"]);
+    assert_eq!(library.choices(&id::STATUS.into()), ["finished", "Planned", "In progress", "Dropped"]);
     assert!(library.choices(&id::RATING.into()).is_empty());
 }
 

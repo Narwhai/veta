@@ -1,0 +1,104 @@
+//! The keyboard: moving through the list, and shortcuts nothing focused has taken.
+
+use rune::{Key, KeyEvent, Tx};
+use veta_core::item::ItemId;
+
+use super::{App, Page, Row};
+
+/// `AppSpec::on_key`: keys nothing focused took.
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = ev.mods;
+    if s.panel.is_some() || s.menu.is_some() {
+        // Escape closes an open popover; other keys stay with it.
+        if ev.key == Key::Escape {
+            s.close_panel();
+            return true;
+        }
+        return false;
+    }
+    if ev.key == Key::Escape {
+        match s.page {
+            _ if s.editor.is_some() => s.editor = None,
+            Page::View if !s.search.text.is_empty() => s.clear_search(),
+            Page::View => return false,
+            _ => s.go_back(tx),
+        }
+        return true;
+    }
+    if m.alt && ev.key == Key::Left && s.page != Page::View {
+        s.go_back(tx);
+        return true;
+    }
+    if ev.is_command('f') || (ev.key == Key::Text("/".into()) && !m.cmd && !m.ctrl && !m.alt) {
+        if s.page != Page::View {
+            s.go_back(tx);
+        }
+        s.search.focused = true;
+        return true;
+    }
+    if ev.is_command('o') {
+        if let Some(id) = s.open_item().map(|i| i.id).or(s.selected) {
+            s.open(id);
+        }
+        return true;
+    }
+    if s.page != Page::View || m.alt || m.cmd || m.ctrl {
+        return false;
+    }
+    match ev.key {
+        Key::Left => s.move_selection(-1, 0, tx),
+        Key::Right => s.move_selection(1, 0, tx),
+        Key::Up => s.move_selection(0, -1, tx),
+        Key::Down => s.move_selection(0, 1, tx),
+        Key::Enter => match s.selected {
+            Some(id) => s.show_item(id),
+            None => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+impl App {
+    pub fn clear_search(&mut self) {
+        self.search = rune::TextEdit::new("");
+        self.refresh();
+    }
+
+    /// The items of a row, empty for a group's header.
+    fn in_row(&self, row: Row) -> Vec<usize> {
+        match row {
+            Row::Header(_) => Vec::new(),
+            Row::Grid { start, section } => self.cards(start, section).to_vec(),
+            Row::Item { index, .. } => vec![index],
+        }
+    }
+
+    /// Selects the item beside or above or below the selected one, and brings it into view.
+    fn move_selection(&mut self, across: isize, down: isize, tx: &mut Tx) {
+        let rows: Vec<(usize, Vec<usize>)> =
+            self.rows.iter().enumerate().map(|(n, r)| (n, self.in_row(*r))).filter(|(_, r)| !r.is_empty()).collect();
+        let id_of = |index: usize| -> ItemId { self.library.items()[index].id };
+        let at = self.selected.and_then(|id| {
+            rows.iter().enumerate().find_map(|(r, (_, items))| Some((r, items.iter().position(|&i| id_of(i) == id)?)))
+        });
+        let target = match at {
+            None => rows.first().map(|(n, items)| (*n, items[0])),
+            Some((r, c)) if across != 0 => {
+                // Off one row's end is the next one's start.
+                let next = c.checked_add_signed(across).and_then(|c| rows[r].1.get(c)).map(|&i| (rows[r].0, i));
+                next.or_else(|| {
+                    let (n, items) = rows.get(r.checked_add_signed(across)?)?;
+                    Some((*n, if across > 0 { items[0] } else { *items.last()? }))
+                })
+            }
+            Some((r, c)) => {
+                r.checked_add_signed(down).and_then(|r| rows.get(r)).map(|(n, i)| (*n, i[c.min(i.len() - 1)]))
+            }
+        };
+        if let Some((row, index)) = target {
+            self.selected = Some(id_of(index));
+            tx.scroll_into_view_in("items", crate::view::row_key(self, self.rows[row]));
+        }
+    }
+}

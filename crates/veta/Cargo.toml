@@ -1,0 +1,21 @@
+[package]
+name = "veta"
+description = "A desktop library for your movies, ebooks and documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+dirs = "6"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# The rev Peri uses: painting panics after it (anomalyco/rune#11821). Check that before moving on.
+rune = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+veta-core = { path = "../veta-core" }
+
+[features]
+# Snapshots and scripts in release builds; debug builds always have them.
+tooling = ["rune/tooling"]
