@@ -139,6 +139,15 @@ pub mod id {
     pub const PUBLISHED: &str = "published";
     pub const ISBN: &str = "isbn";
     pub const DIRECTOR: &str = "director";
+    pub const ORIGINAL_TITLE: &str = "original_title";
+    pub const WRITER: &str = "writer";
+    pub const CAST: &str = "cast";
+    pub const CINEMATOGRAPHER: &str = "cinematographer";
+    pub const COMPOSER: &str = "composer";
+    pub const RELEASED: &str = "released";
+    pub const COUNTRY: &str = "country";
+    pub const STUDIO: &str = "studio";
+    pub const MATCH: &str = "match";
     pub const SEASON: &str = "season";
     pub const EPISODE: &str = "episode";
     pub const DURATION: &str = "duration";
@@ -158,20 +167,28 @@ fn builtins() -> Vec<Property> {
     const SCREEN: &[ItemType] = &[Movie, Episode, Video];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 32] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 41] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
+        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Movie, Episode]),
         (id::AUTHOR, "Author", List, Builtin, &[Book]),
         (id::TRANSLATOR, "Translator", List, Builtin, &[Book]),
         (id::DIRECTOR, "Director", List, Builtin, &[Movie, Episode]),
-        (id::SERIES, "Series", Text, Builtin, &[Book, Episode]),
+        (id::WRITER, "Writer", List, Builtin, &[Movie, Episode]),
+        (id::CAST, "Cast", List, Builtin, &[Movie, Episode]),
+        (id::CINEMATOGRAPHER, "Cinematographer", List, Builtin, &[Movie, Episode]),
+        (id::COMPOSER, "Composer", List, Builtin, &[Movie, Episode]),
+        (id::SERIES, "Series", Text, Builtin, &[Book, Movie, Episode]),
         (id::SERIES_NUMBER, "Number in series", Number, Builtin, &[Book]),
         (id::SEASON, "Season", Number, Builtin, &[Episode]),
         (id::EPISODE, "Episode", Number, Builtin, &[Episode]),
         (id::YEAR, "Year", Number, Builtin, &[]),
         (id::PUBLISHED, "Date published", Date, Builtin, &[Book]),
+        (id::RELEASED, "Release date", Date, Builtin, &[Movie, Episode]),
         (id::PUBLISHER, "Publisher", Text, Builtin, &[Book]),
         (id::GENRE, "Genre", List, Builtin, &[]),
+        (id::COUNTRY, "Country", List, Builtin, &[Movie, Episode]),
         (id::LANGUAGE, "Language", List, Builtin, &[]),
+        (id::STUDIO, "Studio", List, Builtin, &[Movie, Episode]),
         (id::AUDIO_LANGUAGE, "Audio language", List, Builtin, SCREEN),
         (id::SUBTITLE_LANGUAGE, "Subtitle language", List, Builtin, SCREEN),
         (id::STATUS, "Status", Text, Builtin, &[]),
@@ -180,7 +197,8 @@ fn builtins() -> Vec<Property> {
         (id::DESCRIPTION, "Description", Notes, Builtin, &[]),
         (id::ISBN, "ISBN", List, Builtin, &[Book]),
         (id::IMDB, "IMDb ID", Text, Builtin, &[Movie, Episode]),
-        (id::TMDB, "TMDB ID", Text, Builtin, &[Movie, Episode]),
+        (id::TMDB, "TMDB ID", Text, Computed, &[Movie]),
+        (id::MATCH, "TMDB match", Text, Computed, &[Movie]),
         (id::TYPE, "Type", Text, Computed, &[]),
         (id::DURATION, "Duration", Duration, Computed, SCREEN),
         (id::RESOLUTION, "Resolution", Text, Computed, SCREEN),

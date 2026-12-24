@@ -119,17 +119,39 @@ impl Name {
             name.episode = Some((season, number, title));
             end = end.min(at);
         }
+        let mut start = 0;
         if let Some(year) = Year::find(&text, end) {
             name.year = Some(year.number);
             name.director = year.director;
-            end = end.min(year.start);
+            match title_after(&text[..end], year.start) {
+                // "Joseph Cornell - 1957 - Angel".
+                Some(at) if name.director.is_none() => {
+                    name.director = Some(tidy(&text[..year.start]));
+                    start = at;
+                }
+                _ => end = end.min(year.start),
+            }
         }
-        name.title = tidy(&text[..end]);
+        // What's in square brackets after the title is about the copy.
+        let title = if start > 0 { text[start..end].split('[').next().unwrap_or_default() } else { &text[..end] };
+        name.title = tidy(title);
         if name.title.is_empty() {
             name.title = tidy(&text);
         }
         name
     }
+}
+
+/// Where the title starts in "Director - 1957 - Title" and "Director - (2009) Title", given where
+/// the year does.
+fn title_after(text: &str, year: usize) -> Option<usize> {
+    let before = text[..year].trim_end().strip_suffix(['-', '–'])?;
+    let is_name = before.ends_with(' ') && before.split_whitespace().count() > 1 && !before.contains(['(', '[']);
+    let digits = year + text[year..].find(|c: char| c.is_ascii_digit())?;
+    let after = text.get(digits + 4..)?;
+    let after = after.trim_start_matches(|c: char| c.is_whitespace() || ")]-–".contains(c));
+    let is_title = after.chars().next().is_some_and(char::is_alphanumeric);
+    (is_name && is_title).then(|| text.len() - after.len())
 }
 
 /// Downloaders end names with the video's id: "Title [mxrpZ2Jhduw]".
@@ -262,6 +284,15 @@ mod tests {
             ("BLUE MOON 1997/Part+4.mp4", "BLUE MOON | 1997"),
             ("That.Day.On.the.Beach.1983-108-worldmkv.mkv", "That Day On the Beach | 1983"),
             ("Stan Brakhage - Dog Star Man (1961-64) [lb5Ko_sTwlc].mkv", "Stan Brakhage - Dog Star Man | 1961"),
+            ("Joseph Cornell - 1957 - Angel.mkv", "Angel | 1957 | Joseph Cornell"),
+            ("John Smith - 1999 - Regression [DVD-PAL].mkv", "Regression | 1999 | John Smith"),
+            ("Kurt KREN - 1964 - 9-64 O tannenbaum.avi", "9-64 O tannenbaum | 1964 | Kurt KREN"),
+            ("Jiayin Liu - (2009) Oxhide II.mkv", "Oxhide II | 2009 | Jiayin Liu"),
+            ("Lights - Marie Menken - 1966.mkv", "Lights - Marie Menken | 1966"),
+            (
+                "The Great Art of Knowing (2004) - David Gatten [384390463_456239586].mp4",
+                "The Great Art of Knowing | 2004",
+            ),
         ] {
             assert_eq!(video(path), (ItemType::Movie, want.to_owned()), "{path}");
         }

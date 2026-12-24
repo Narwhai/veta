@@ -34,6 +34,7 @@ pub fn sidebar(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(head)
         .child(col().w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(views))
         .children(scan_status(s, p))
+        .children(films::status(s, p))
         .child(settings)
 }
 
@@ -48,7 +49,7 @@ fn view_icon(view: &View) -> &'static Icon {
 fn view_row(s: &App, n: usize, p: &Palette, kit: &Kit) -> El {
     let view = &s.views[n];
     let id = view.id;
-    let on = n == s.active && s.page != Page::Settings;
+    let on = n == s.active && !matches!(s.page, Page::Settings | Page::Matches);
     let renaming = s.renaming.as_ref().filter(|(renamed, _)| *renamed == id);
     let mut item = row()
         .key(format!("view-{id}"))
@@ -88,6 +89,24 @@ fn show(s: &mut App, id: ViewId, tx: &mut Tx) {
     }
 }
 
+/// How far something has come, with a bar.
+pub fn progress(key: &'static str, doing: &'static str, done: usize, total: usize, p: &Palette) -> El {
+    let part = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+    let bar = el()
+        .w_full()
+        .h(3.0)
+        .radius(1.5)
+        .fill(p.ui.alpha(0.7))
+        .child(el().h_full().w_frac(part).radius(1.5).fill(p.accent));
+    let count = (total > 0).then(|| text(format!("{done} of {total}")).font(NUM).color(p.tx3));
+    let label = row()
+        .w_full()
+        .gap(6.0)
+        .child(text(doing).font(SMALL).color(p.tx2).grow(1.0).shrink().truncate())
+        .children(count);
+    col().key(key).w_full().px(8.0).py(10.0).gap(6.0).child(label).child(bar)
+}
+
 /// What the scan is doing, or that the last one couldn't read something.
 fn scan_status(s: &App, p: &Palette) -> Option<El> {
     if let Some(scan) = &s.scan {
@@ -96,20 +115,7 @@ fn scan_status(s: &App, p: &Palette) -> Option<El> {
             Stage::Comparing => "Looking through folders",
             Stage::Reading => "Reading new files",
         };
-        let part = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-        let bar = el()
-            .w_full()
-            .h(3.0)
-            .radius(1.5)
-            .fill(p.ui.alpha(0.7))
-            .child(el().h_full().w_frac(part).radius(1.5).fill(p.accent));
-        let count = (total > 0).then(|| text(format!("{done} of {total}")).font(NUM).color(p.tx3));
-        let label = row()
-            .w_full()
-            .gap(6.0)
-            .child(text(doing).font(SMALL).color(p.tx2).grow(1.0).shrink().truncate())
-            .children(count);
-        return Some(col().key("scan-status").w_full().px(8.0).py(10.0).gap(6.0).child(label).child(bar));
+        return Some(progress("scan-status", doing, done, total, p));
     }
     let count = s.problems.len();
     (count > 0).then(|| {

@@ -6,6 +6,7 @@
 mod apply;
 mod artwork;
 mod backup;
+mod films;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 
 use crate::extract;
 use crate::item::{File, FileId, Item, ItemId, Metadata, Parts};
-use crate::property::{Catalog, ItemType, Origin, Property, PropertyId};
+use crate::property::{Catalog, ItemType, Origin, Property, PropertyId, id};
 use crate::query::{View, ViewId};
 use crate::scan::{Fingerprint, Known, Stamp};
 use crate::value::{Kind, text_key};
@@ -174,6 +175,7 @@ impl Library {
             let stored = serde_json::from_str(&row.get::<_, String>(2)?)?;
             edits.entry(row.get(0)?).or_default().push((PropertyId::new(row.get::<_, String>(1)?), stored));
         }
+        let mut matches = self.read_matches(only.as_deref())?;
         let mut meta = self.cache.prepare("SELECT meta FROM readings WHERE fingerprint = ? AND meta IS NOT NULL")?;
         let roots: HashMap<RootId, &Path> = self.roots.iter().map(|r| (r.id, r.path.as_path())).collect();
         let mut stmt = self.db.prepare(
@@ -194,6 +196,7 @@ impl Library {
                     added: row.get(2)?,
                     files: Vec::new(),
                     edits: edits.remove(&id).unwrap_or_default(),
+                    matched: matches.remove(&id).unwrap_or_default(),
                 });
             }
             let relative: String = row.get(5)?;
@@ -205,6 +208,7 @@ impl Library {
                 path: roots[&RootId(row.get(4)?)].join(&relative),
                 content: Fingerprint(row.get(8)?),
                 size: row.get::<_, i64>(6)? as u64,
+                seconds: said.get(id::DURATION).and_then(|v| v.first()?.parse().ok()),
                 missing_since: row.get(7)?,
             };
             items.last_mut().expect("pushed above").files.push((file, said, name));
@@ -306,7 +310,7 @@ impl Library {
     pub fn set(&mut self, item: ItemId, property: &PropertyId, values: &[String]) -> Result<()> {
         let property = self.catalog.get(property).ok_or("Unknown property")?;
         if property.origin == Origin::Computed {
-            return Err(format!("{} is worked out from the files.", property.name).into());
+            return Err(format!("{} is worked out by Veta.", property.name).into());
         }
         if property.kind != Kind::List && values.len() > 1 {
             return Err(format!("{} holds one value.", property.name).into());
@@ -358,6 +362,7 @@ impl Library {
         let tx = self.begin()?;
         tx.execute("UPDATE files SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE OR IGNORE edits SET item = ?1 WHERE item = ?2", ids)?;
+        tx.execute("UPDATE OR IGNORE matches SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("DELETE FROM items WHERE id = ?2 AND ?1 <> ?2", ids)?;
         tx.commit()?;
         self.items.retain(|i| i.id != from);

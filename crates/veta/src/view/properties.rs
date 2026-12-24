@@ -53,6 +53,7 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
     let cell = Cell::Value(id.clone());
     let from = match item.source(id.as_str()) {
         Some(Source::Edit) => "Edited here",
+        Some(Source::Online) => "From TMDB",
         Some(Source::File) => "From the file",
         Some(Source::Name) => "Guessed from the file's name",
         _ => "Not set",

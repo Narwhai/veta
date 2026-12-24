@@ -1,6 +1,7 @@
 //! The window: the sidebar of views, and beside it the active view, an item's page or settings.
 
 mod content;
+mod films;
 mod filters;
 mod item;
 mod menus;
@@ -15,10 +16,12 @@ use rune::{
 };
 use rune_kit::{Kit, PaletteSeed, TextInput};
 use veta_core::item::Item;
+use veta_core::online::Size;
 use veta_core::property::{ItemType, id};
 use veta_core::value::{Kind, Value};
 
 use crate::app::{App, Page, Row};
+use crate::art::Subject;
 use crate::icons;
 use crate::palette::Palette;
 
@@ -45,10 +48,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let page = match (s.page, s.open_item()) {
         (Page::Item(_), Some(found)) => item::page(s, found, &p, &kit, &mut layer),
         (Page::Settings, _) => settings::page(s, &p, &kit),
+        (Page::Matches, _) => films::matches_page(s, &p, &kit),
         _ => col()
             .w_full()
             .h_full()
             .child(toolbar::toolbar(s, &p, cx, &kit, &mut layer))
+            .children(films::offer(s, &p))
             .child(content::content(s, &p, cx)),
     };
     let body = row()
@@ -148,8 +153,14 @@ fn byline(item: &Item) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
 }
 
+/// What an item's picture can be of: the poster of the film it is, else its file.
+fn subjects(item: &Item) -> Vec<Subject<'_>> {
+    let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
+    poster.into_iter().chain(item.main_file().map(Subject::File)).collect()
+}
+
 fn picture(s: &App, item: &Item) -> Option<Image> {
-    s.art.as_ref()?.get(item.main_file()?).filter(|i| i.error().is_none())
+    s.art.as_ref()?.first(&subjects(item)).filter(|i| i.error().is_none())
 }
 
 /// An item's picture cropped to a box `ratio` times as wide as it's high, or its type's icon while

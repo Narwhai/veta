@@ -24,6 +24,9 @@ cargo run --release -p veta
 - **An item's page** has its properties. Press a value to change it. An edited one can go back to
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
   makes a new one.
+- **Films** can be looked up on [TMDB](https://www.themoviedb.org) for posters, directors, casts and
+  more. It's off until you turn it on, and sends TMDB only titles, years and IMDb IDs. The ones Veta
+  isn't sure about wait under *Films to check*.
 - **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
   Ctrl+O opens the file, Escape goes back.
 
@@ -39,6 +42,19 @@ cargo run --release -p veta-cli -- show solenoid
 
 The library is kept in `~/.local/share/veta` on Linux, `~/Library/Application Support/veta` on
 macOS and `%APPDATA%\veta` on Windows. `VETA_DATA` puts it elsewhere.
+
+### The TMDB key
+
+Looking films up needs a TMDB API key. A build you make yourself has none, so either paste
+[your own](https://www.themoviedb.org/settings/api) in settings (they're free), or build with one:
+
+```sh
+VETA_TMDB_KEY=... cargo build --release -p veta
+```
+
+Never commit a key. `veta-cli match` takes one from the same variable and lists what it matched.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Licence
 

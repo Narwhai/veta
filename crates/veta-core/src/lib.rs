@@ -4,6 +4,7 @@
 pub mod extract;
 pub mod item;
 mod library;
+pub mod online;
 pub mod property;
 pub mod query;
 pub mod scan;

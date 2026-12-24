@@ -77,6 +77,10 @@ line_icon!(
 );
 line_icon!(SPLIT, "v-split", "M12 20 V13 L5 6", "M12 13 L19 6", "M5 11 V6 H10", "M14 6 H19 V11");
 line_icon!(ALERT, "v-alert", "M12 4 L21 19.5 H3 Z", "M12 10 V14.5", "M12 17 V17.1");
+line_icon!(SEARCH, "v-search", "M10.5 4 A6.5 6.5 0 1 0 10.5 17 A6.5 6.5 0 1 0 10.5 4 Z", "M15.3 15.3 L20.5 20.5");
+line_icon!(LINK, "v-link", "M14 4 H20 V10", "M20 4 L11 13", "M18 14 V20 H4 V6 H10");
+/// TMDB's own, unchanged: its terms want it wherever its data is credited.
+pub static TMDB_LOGO: Icon = Icon::svg("tmdb-logo", include_str!("tmdb.svg"));
 pub static GRIP: Icon = Icon {
     name: "v-grip",
     view: 24.0,

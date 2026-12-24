@@ -16,6 +16,10 @@ pub struct Prefs {
     pub theme: Theme,
     pub appearance: Appearance,
     pub view: Option<ViewId>,
+    /// Whether films are looked up online. `None` until someone has said.
+    pub films: Option<bool>,
+    /// Someone's own key for TMDB, empty without one.
+    pub tmdb_key: String,
 }
 
 impl Prefs {
@@ -36,13 +40,17 @@ impl Prefs {
         let theme = text("theme").and_then(|id| Theme::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let appearance = text("appearance").and_then(|id| Appearance::ALL.into_iter().find(|a| a.id() == id));
         let view = text("view").and_then(|id| ViewId::parse(&id));
-        Prefs { theme, appearance: appearance.unwrap_or_default(), view, store }
+        let films = text("films").map(|on| on == "on");
+        let tmdb_key = text("tmdb_key").unwrap_or_default();
+        Prefs { theme, appearance: appearance.unwrap_or_default(), view, films, tmdb_key, store }
     }
 
     /// Saves the current values. Losing one costs a click, so a failure is only worth a line.
     pub fn save(&mut self) {
         let mut entries = vec![("theme", self.theme.id().to_owned()), ("appearance", self.appearance.id().to_owned())];
         entries.extend(self.view.map(|v| ("view", v.to_string())));
+        entries.extend(self.films.map(|on| ("films", if on { "on" } else { "off" }.to_owned())));
+        entries.push(("tmdb_key", self.tmdb_key.clone()));
         for (key, value) in entries {
             if let Err(e) = self.store.set(key, &Json::String(value)) {
                 eprintln!("Couldn't save preferences: {e}");

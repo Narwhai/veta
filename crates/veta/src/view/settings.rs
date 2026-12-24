@@ -18,13 +18,14 @@ pub fn page(s: &App, p: &Palette, kit: &Kit) -> El {
         .gap(26.0)
         .child(col().gap(14.0).child(back_button(s, p)).child(text("Settings").font(PAGE_TITLE).color(p.tx)))
         .child(folders(s, p))
+        .child(films::settings(s, p, kit))
         .child(appearance(s, p))
         .child(properties(s, p, kit))
         .children(problems(s, p));
     col().key("settings-page").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(body)
 }
 
-fn section(key: &'static str, title: &str, about: &str, p: &Palette) -> El {
+pub fn section(key: &'static str, title: &str, about: &str, p: &Palette) -> El {
     col()
         .key(key)
         .w_full()

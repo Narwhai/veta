@@ -26,10 +26,11 @@ even that, and removing a folder only hides its items.
 Each source is kept apart, and the first that has a value wins:
 
 1. what someone typed (`edits`), even when that's nothing
-2. what the file says
-3. what its name says
+2. the film it was matched with
+3. what the file says
+4. what its name says
 
-Online sources will go between 1 and 2. So a rescan never overwrites an edit, and undoing an edit
+So a rescan or a new match never overwrites an edit, and undoing an edit
 brings back what was there.
 
 A movie's title tag is skipped when its name gives a year. Names like `Title (Director, 1971)` are
@@ -42,8 +43,8 @@ dates when loaded. A date is as precise as its source: a year, a month or a day.
 
 - `library.db` (SQLite) is the source of truth: folders, items, files, edits, properties and views.
   File paths are relative to their folder, so moving a library is moving its folders.
-- `cache.db` holds what reading each file gave, by fingerprint, and its cover or still. Deleting it
-  only costs the time to make them again.
+- `cache.db` holds what reading each file gave, by fingerprint, its cover or still, and what TMDB
+  said about films, with their posters. Deleting it only costs the time to get them again.
 - `backups/` has a copy of `library.db` for each of the last seven days it was opened, one from
   before each upgrade of its tables, and `library.json`, which anything can read.
 
@@ -54,15 +55,49 @@ Veta's own properties are in the code and people's are rows, but both are found 
 alike. Renaming a value also rewrites the views that name it, in the same transaction, which is why
 views are in the database and values need no ids of their own.
 
+## Matching films
+
+`online` looks movies up on TMDB. Which film an item is goes in `library.db`, since a person may
+have chosen it. What TMDB says about the film goes in the cache with the date, is fetched again
+after five months, and is thrown away after six, which is as long as TMDB's terms let it be kept.
+
+A wrong match looks as sure as a right one, so one is only made when nothing known speaks against
+it. Titles are compared with every name TMDB has for the film. Besides the title, four things count:
+
+- the year, give or take one
+- the length, of each file and of all of them together, since some films come in reels
+- the director, from the file's name, or named anywhere in it or in the folders around it
+- an IMDb or TMDB ID in the file, which settles it
+
+The same title and year are enough if the length and director don't disagree. A title that's only
+close, or half of one ("Someone - Title"), needs the director too. Anything less is shown to a
+person under *Films to check*. What a person chose is never changed, unless TMDB drops the film.
+
+Ones that weren't found are looked for again after a month, or as soon as their title, year,
+director or IDs change. Raise `matching::VERSION` when matching gets better, and they're all tried
+again.
+
+**Privacy.** Nothing goes online until someone says so, in the offer above their films or in
+settings. TMDB is sent titles, years and IMDb IDs.
+
+**The key.** TMDB wants one with every request. Official builds are made with Veta's, from
+`VETA_TMDB_KEY` when it's compiled, so it isn't in the source. It can still be dug out of the app,
+as with any app that has one, and TMDB may shut a key that's abused. So anyone can use their own
+instead, and builds without a key ask for one. If ours is ever shut, people with their own don't
+notice, and a new release has a new one.
+
+TMDB's terms also want its logo and notice in the app, no fee for the app, and nothing it says given
+to an AI.
+
 ## The app
 
 It holds a `Library` and draws from it. Scans and pictures run on threads that hand back results the
 window takes when it's woken, so nothing waits for a disk. A view being changed is shown at once and
 saved half a second after the last change.
 
-Books show their cover. Films have none until online matching brings posters, so they show a frame
-from a fifth of the way in, and a view without books has wide cards for them. A view with both
-crops everything to a book's shape.
+Books show their cover and matched films their poster. Other videos show a frame from a fifth of the
+way in. A view has wide cards when it has no books and most of it has no poster, and otherwise
+everything is cropped to a book's shape.
 
 ## Not built yet
 
@@ -70,9 +105,10 @@ In the order planned:
 
 1. Editing several items at once, renaming a value everywhere (the core does it already), changing
    a property's kind, and merging two items by hand.
-2. Calibre import. Online matching: TMDB (attribution, a 6-month limit on caching, nothing AI may
-   use) and Open Library (3 requests a second when the app says who it is).
-3. People as records, so one person can be an author, a director and a composer.
+2. Calibre import. Matching books with Open Library (3 requests a second when the app says who it
+   is), and episodes with TMDB.
+3. People as records, so one person can be an author, a director and a composer. Films' credits are
+   kept with TMDB's number for each person, which tells namesakes apart.
 4. The EPUB reader, below. Then comics, PDF and video.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading

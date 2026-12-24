@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use veta_core::Library;
 use veta_core::item::Item;
+use veta_core::online::{Answer, Credit, Film, Match, Role};
 use veta_core::query::{Direction, Node, Operator};
 use veta_core::value::Value;
 
+use crate::app::films::{connect_for_show, connect_to};
 use crate::app::{App, Cell, Page, on_key, poll};
 use crate::prefs::Prefs;
 use crate::view::view;
@@ -77,6 +79,11 @@ impl Window {
     /// Picks an option of a select.
     fn choose(&mut self, select: &str, option: &str) {
         self.click(&format!("{select}-trigger"));
+        if option.is_ascii() {
+            // Long lists scroll, and typing finds what's out of sight.
+            self.type_text(option);
+            return self.key(Key::Enter);
+        }
         let is_option = |e: &rune::ElementInfo| e.role == "option" && e.label.as_deref() == Some(option);
         let found = self.rt.elements().into_iter().find(is_option);
         let [x, y, w, h] = found.unwrap_or_else(|| panic!("{select} has no option {option}")).visible;
@@ -315,6 +322,125 @@ fn groups_fold_and_their_items_are_counted_once() {
     w.click("group0");
     assert_eq!(w.app().rows.len(), rows - 1);
     assert!(w.has("group1"));
+}
+
+fn film(id: u64, title: &str, year: u32, director: &str) -> Film {
+    let credit = Credit { person: id, name: director.into(), role: Role::Director, character: None };
+    Film {
+        id,
+        title: title.into(),
+        original_title: title.into(),
+        released: Some(format!("{year}-03-01")),
+        credits: vec![credit],
+        ..Film::default()
+    }
+}
+
+/// A window with lookups on, where Alien could be two films.
+fn window_with_matches() -> Window {
+    let mut w = Window::open();
+    let app = &mut w.rt.state;
+    connect_for_show(app);
+    let due = app.library.due().unwrap();
+    let alien = due.into_iter().find(|l| l.title == "Alien").unwrap();
+    assert_eq!((alien.year, alien.directors.clone()), (Some(1979), vec!["Ridley Scott".to_owned()]));
+    let films = vec![film(1, "Alien", 1979, "Ridley Scott"), film(2, "Alien", 1980, "Someone Else")];
+    app.library.answer(&[(alien, Answer::Unsure(films))]).unwrap();
+    app.library_changed();
+    // The window only draws again after an event.
+    w.key(Key::Right);
+    w
+}
+
+#[test]
+fn films_are_looked_up_in_the_background() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            let asked = lines.next().unwrap_or_default();
+            lines.take_while(|l| !l.is_empty()).for_each(drop);
+            let body = match asked.as_str() {
+                a if a.contains("query=Alien") => r#"{"results":[{"id":348,"release_date":"1979-05-25"}]}"#,
+                a if a.contains("/movie/348") => {
+                    r#"{"id":348,"title":"Alien","release_date":"1979-05-25","genres":[{"name":"Horror"}],
+                        "credits":{"crew":[{"id":578,"name":"Ridley Scott","job":"Director"}],"cast":[]}}"#
+                }
+                _ => r#"{"results":[]}"#,
+            };
+            let _ =
+                write!(stream, "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    let mut w = Window::open();
+    connect_to(&mut w.rt.state, &address);
+    let start = std::time::Instant::now();
+    while w.app().films.run.is_some() {
+        assert!(start.elapsed().as_secs() < 20, "it goes on for ever");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        w.rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(w.item("Alien").value("genre").texts(), ["Horror"]);
+    assert_eq!(w.item("Stalker").matched, Match::NotFound);
+    assert_eq!(w.app().films.trouble, None);
+    assert!(w.app().library.due().unwrap().is_empty());
+}
+
+#[test]
+fn films_are_offered_once_and_only_looked_up_when_accepted() {
+    let mut w = Window::open();
+    assert!(w.has("films-offer") && !w.app().can_look_up());
+    w.click("films-later");
+    assert!(!w.has("films-offer"));
+    assert_eq!(w.app().prefs.films, Some(false));
+
+    let mut w = Window::open();
+    w.click("films-accept");
+    // Tests are built without a key, so it asks for one.
+    assert_eq!((w.app().page, w.app().prefs.films), (Page::Settings, Some(true)));
+    assert!(!w.app().can_look_up());
+    w.type_text("abc123");
+    w.key(Key::Enter);
+    assert_eq!(w.app().prefs.tmdb_key, "abc123");
+    assert!(w.app().can_look_up());
+    w.click("films-off");
+    assert!(!w.app().can_look_up());
+    assert_eq!(w.app().prefs.tmdb_key, "abc123", "kept for the next time");
+}
+
+#[test]
+fn a_film_to_check_is_chosen_from_the_ones_it_could_be() {
+    let mut w = window_with_matches();
+    w.click("films-check");
+    assert_eq!(w.app().page, Page::Matches);
+    let id = w.item("Alien").id;
+    w.click(&format!("film-{id}-1"));
+    assert_eq!(w.item("Alien").film().map(|f| f.id), Some(1));
+    assert_eq!(w.item("Alien").value("match"), &Value::Text("Matched".into()));
+    assert!(!w.has("films-check") && !w.has(&format!("check-{id}")));
+}
+
+#[test]
+fn a_wrong_film_is_put_right_from_its_page() {
+    let mut w = window_with_matches();
+    w.open_item("Alien");
+    let id = w.item("Alien").id;
+    w.click(&format!("film-{id}-2"));
+    assert_eq!(w.item("Alien").value("director").texts(), ["Someone Else"]);
+    assert!(w.has("film-page") && !w.has(&format!("chooser-{id}")));
+    w.click("film-find");
+    assert_eq!(w.app().films.finder.as_ref().unwrap().input.text, "Alien");
+    w.key(Key::Escape);
+    assert!(!w.has("film-search") && matches!(w.app().page, Page::Item(_)), "Escape only closes the search");
+    w.click("film-find");
+    w.click(&format!("film-none-{id}"));
+    assert_eq!(w.item("Alien").value("director").texts(), ["Ridley Scott"], "back to what its name says");
+    assert_eq!(w.item("Alien").matched, Match::Refused);
+    w.click("film-find");
+    w.click(&format!("film-again-{id}"));
+    assert_eq!(w.item("Alien").matched, Match::Unknown);
 }
 
 #[test]

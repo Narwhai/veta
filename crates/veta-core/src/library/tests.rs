@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::item::Source;
+use crate::online::{Answer, Credit, Film, Lookup, Match, Role};
 use crate::property::id;
 use crate::query::{Condition, Node, Operator, evaluate};
 use crate::value::Value;
@@ -397,7 +398,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&library), ["One", "Two"]);
     let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
-    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-2")).expect("a copy");
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-3")).expect("a copy");
     let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
 
@@ -406,6 +407,119 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     library.save_view(View::new("Three", [])).unwrap();
     drop(library);
     assert_eq!(names(&place.open()), ["Two", "One", "Three"]);
+}
+
+/// A film as TMDB would describe it.
+fn film(id: u64, title: &str, director: &str) -> Film {
+    let credit = Credit { person: 5, name: director.into(), role: Role::Director, character: None };
+    Film {
+        id,
+        title: title.into(),
+        original_title: title.into(),
+        released: Some("1985-01-30".into()),
+        poster: Some(format!("/{id}.jpg")),
+        credits: vec![credit],
+        ..Film::default()
+    }
+}
+
+/// A library with a film called "Taipei Story" and one called "Mahjong".
+fn films(place: &Place) -> Library {
+    fs::create_dir_all(place.path("books")).unwrap();
+    fs::write(place.path("books/Taipei Story (1986).mkv"), "a").unwrap();
+    fs::write(place.path("books/Mahjong (Ed Yang, 1996).mkv"), "b").unwrap();
+    place.library()
+}
+
+fn lookup(library: &Library, title: &str) -> Lookup {
+    library.due().unwrap().into_iter().find(|l| l.title == title).unwrap_or_else(|| panic!("{title} isn't due"))
+}
+
+#[test]
+fn a_match_fills_in_under_what_was_typed_and_over_what_the_file_says() {
+    let place = Place::new();
+    let mut library = films(&place);
+    let mine = lookup(&library, "Taipei Story");
+    assert_eq!((mine.year, mine.places[0].as_str()), (Some(1986), "Taipei Story (1986).mkv"));
+    library.set(mine.item, &id::GENRE.into(), &["Mine".into()]).unwrap();
+    let mut found = film(77, "Taipei Story", "Edward Yang");
+    found.genres = vec!["Drama".into()];
+    library.answer(&[(mine.clone(), Answer::Sure(Box::new(found)))]).unwrap();
+
+    drop(library);
+    let library = place.open();
+    let item = library.item(mine.item).unwrap();
+    assert_eq!((item.value(id::YEAR), item.source(id::YEAR)), (&Value::Number(1985.0), Some(Source::Online)));
+    assert_eq!(item.value(id::DIRECTOR), &Value::List(vec!["Edward Yang".into()]));
+    assert_eq!(item.value(id::GENRE), &Value::List(vec!["Mine".into()]));
+    assert_eq!(item.unedited(id::GENRE), Some((Source::Online, &Value::List(vec!["Drama".into()]))));
+    assert_eq!((item.value(id::MATCH), item.value(id::TMDB)), (&text("Matched"), &text("77")));
+    assert_eq!(library.due().unwrap().iter().map(|l| l.title.as_str()).collect::<Vec<_>>(), ["Mahjong"]);
+    let json = library.export().unwrap();
+    assert!(json["items"].as_array().unwrap().iter().any(|i| i["film"] == "https://www.themoviedb.org/movie/77"));
+}
+
+#[test]
+fn what_a_person_says_about_a_match_stays() {
+    let place = Place::new();
+    let mut library = films(&place);
+    let mine = lookup(&library, "Mahjong");
+    let (a, b) = (film(1, "Mahjong", "Edward Yang"), film(2, "Mahjong", "Someone"));
+    library.answer(&[(mine.clone(), Answer::Unsure(vec![a.clone(), b.clone()]))]).unwrap();
+    let matched = |l: &Library| l.item(mine.item).unwrap().matched.clone();
+    let Match::Unsure(offered) = matched(&library) else { panic!("{:?}", matched(&library)) };
+    assert_eq!(offered.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
+    assert!(library.item(mine.item).unwrap().value(id::TMDB).is_none());
+
+    library.choose(mine.item, &b).unwrap();
+    // An answer to what was asked before that.
+    library.answer(&[(mine.clone(), Answer::Sure(Box::new(a.clone())))]).unwrap();
+    assert_eq!(matched(&library), Match::Film { film: b.clone().into(), chosen: true });
+    // Fetched again.
+    let again = Lookup { tmdb: Some(2), ..mine.clone() };
+    library.answer(&[(again.clone(), Answer::Sure(Box::new(b.clone())))]).unwrap();
+    assert!(matches!(matched(&library), Match::Film { chosen: true, .. }));
+    // TMDB has dropped it.
+    library.answer(&[(again, Answer::Nothing)]).unwrap();
+    assert_eq!(matched(&library), Match::NotFound);
+
+    library.refuse(mine.item).unwrap();
+    library.answer(&[(mine.clone(), Answer::Sure(Box::new(a)))]).unwrap();
+    assert_eq!(matched(&library), Match::Refused);
+    assert!(library.due().unwrap().iter().all(|l| l.item != mine.item));
+    library.forget_match(mine.item).unwrap();
+    assert_eq!(lookup(&library, "Mahjong"), mine);
+}
+
+#[test]
+fn films_are_fetched_again_before_they_have_to_go() {
+    const DAY: i64 = 86_400;
+    let place = Place::new();
+    let mut library = films(&place);
+    let now = unix_now();
+    let (story, mahjong) = (lookup(&library, "Taipei Story"), lookup(&library, "Mahjong"));
+    let story_film = Answer::Sure(Box::new(film(77, "Taipei Story", "Edward Yang")));
+    library.answer_at(&[(story.clone(), story_film), (mahjong.clone(), Answer::Nothing)], now - 170 * DAY).unwrap();
+    let due = |l: &Library, days: i64| {
+        l.due_at(now - 170 * DAY + days * DAY).unwrap().into_iter().map(|l| (l.title, l.tmdb)).collect::<Vec<_>>()
+    };
+    assert_eq!(due(&library, 20), []);
+    assert_eq!(due(&library, 40), [("Mahjong".to_owned(), None)], "it may have been added since");
+    assert_eq!(due(&library, 160)[1], ("Taipei Story".to_owned(), Some(77)));
+    // A better title is worth asking about at once.
+    library.set(mahjong.item, &id::TITLE.into(), &["Ma jiang".into()]).unwrap();
+    assert_eq!(due(&library, 1), [("Ma jiang".to_owned(), None)]);
+
+    // Too old to keep: the match stays, what TMDB said doesn't.
+    library
+        .answer_at(&[(story.clone(), Answer::Sure(Box::new(film(77, "Taipei Story", "Edward Yang"))))], now - 181 * DAY)
+        .unwrap();
+    drop(library);
+    let library = place.open();
+    let item = library.item(story.item).unwrap();
+    assert_eq!((item.title(), item.value(id::TMDB)), ("Taipei Story", &text("77")));
+    assert_eq!((item.value(id::YEAR), item.value(id::DIRECTOR)), (&Value::Number(1986.0), &Value::None));
+    assert_eq!(lookup(&library, "Taipei Story").tmdb, Some(77));
 }
 
 #[test]

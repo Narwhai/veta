@@ -52,7 +52,10 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
                 .child(kind)
                 .child(text(measured(item)).key("item-measured").font(BODY).color(p.tx3).wrap().shrink()),
         )
-        .child(row().pt(8.0).pb(8.0).gap(8.0).flex_wrap().child(open).child(folder))
+        .child(
+            row().pt(8.0).pb(8.0).gap(8.0).flex_wrap().child(open).child(folder).children(films::actions(s, item, p)),
+        )
+        .children(films::chooser(s, item, p, kit).map(|c| el().w_full().pb(8.0).child(c)))
         .child(divider(p))
         .child(properties::properties(s, item, p, kit, layer));
     let body = col()

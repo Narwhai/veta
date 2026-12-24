@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::online::{Film, Match};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
 use crate::value::{Value, natural, text_key};
@@ -45,6 +47,8 @@ pub struct File {
     /// What's in it, for finding its artwork.
     pub content: Fingerprint,
     pub size: u64,
+    /// How long it is, for a video.
+    pub seconds: Option<f64>,
     /// When a scan first didn't find it, in seconds since the Unix epoch. A file in a folder
     /// that can't be reached isn't missing.
     pub missing_since: Option<i64>,
@@ -55,6 +59,8 @@ pub struct File {
 pub enum Source {
     /// Someone typed it in Veta.
     Edit,
+    /// From the film it was matched with.
+    Online,
     /// The file's own metadata.
     File,
     /// Guessed from the file's name.
@@ -70,6 +76,8 @@ pub struct Item {
     /// When its first file was put there, in seconds since the Unix epoch.
     pub added: i64,
     pub files: Vec<File>,
+    /// Which film it is, for a movie.
+    pub matched: Match,
     /// Properties edited on this item, in the order they were first set. An edit with no value
     /// hides what the file says.
     pub edited: Vec<PropertyId>,
@@ -86,19 +94,23 @@ pub(crate) struct Parts {
     /// Each file with its own metadata and what its name says.
     pub files: Vec<(File, Metadata, Metadata)>,
     pub edits: Vec<(PropertyId, Vec<String>)>,
+    pub matched: Match,
 }
 
 impl Item {
-    /// Takes each property from the first source that has it: an edit, a file, a file name.
+    /// Takes each property from the first source that has it: an edit, the film it was
+    /// matched with, a file, a file name.
     /// Files that are there come before missing ones.
     pub(crate) fn resolve(catalog: &Catalog, mut parts: Parts) -> Item {
         parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
         let files: Vec<File> = parts.files.iter().map(|(f, _, _)| f.clone()).collect();
-        let computed = computed(&files, parts.item_type, parts.added);
+        let computed = computed(&files, &parts);
+        let online = parts.matched.film().map(|f| f.metadata());
+        let online = online.iter().map(|meta| (Source::Online, meta));
         let said = parts.files.iter().map(|(_, meta, _)| (Source::File, meta));
         let named = parts.files.iter().map(|(_, _, name)| (Source::Name, name));
         let mut values: HashMap<PropertyId, (Source, Value)> = HashMap::new();
-        for (source, meta) in said.chain(named).chain([(Source::Computed, &computed)]) {
+        for (source, meta) in online.chain(said).chain(named).chain([(Source::Computed, &computed)]) {
             for (id, stored) in meta {
                 let Some(property) = catalog.get(id).filter(|_| !values.contains_key(id)) else { continue };
                 let value = property.kind.read(stored);
@@ -120,7 +132,21 @@ impl Item {
             values.entry(id::YEAR.into()).or_insert((source, Value::Number(f64::from(d.year()))));
         }
         let edited = parts.edits.into_iter().map(|(id, _)| id).collect();
-        Item { id: parts.id, item_type: parts.item_type, added: parts.added, files, edited, values, unedited }
+        Item {
+            id: parts.id,
+            item_type: parts.item_type,
+            added: parts.added,
+            files,
+            matched: parts.matched,
+            edited,
+            values,
+            unedited,
+        }
+    }
+
+    /// The film it was matched with. One that hasn't been fetched yet has only its number.
+    pub fn film(&self) -> Option<&Arc<Film>> {
+        self.matched.film()
     }
 
     pub fn value(&self, id: &str) -> &Value {
@@ -178,7 +204,7 @@ fn title_key(title: &str) -> String {
     ["the ", "a ", "an "].iter().find_map(|a| key.strip_prefix(a)).map(str::to_owned).unwrap_or(key)
 }
 
-fn computed(files: &[File], item_type: ItemType, added: i64) -> Metadata {
+fn computed(files: &[File], parts: &Parts) -> Metadata {
     let mut out = Metadata::new();
     let mut set = |id: &str, stored: Vec<String>| {
         if !stored.is_empty() {
@@ -190,12 +216,15 @@ fn computed(files: &[File], item_type: ItemType, added: i64) -> Metadata {
     formats.sort();
     formats.dedup();
     let folder = files.first().and_then(|f| f.path.parent()?.to_str());
-    set(id::TYPE, vec![item_type.label().into()]);
-    set(id::ADDED, vec![crate::value::PartialDate::from_unix(added).to_string()]);
+    set(id::TYPE, vec![parts.item_type.label().into()]);
+    set(id::ADDED, vec![crate::value::PartialDate::from_unix(parts.added).to_string()]);
     set(id::FORMAT, formats);
     set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());
     set(id::SIZE, vec![files.iter().map(|f| f.size).sum::<u64>().to_string()]);
     set(id::FILES, vec![files.len().to_string()]);
+    if parts.item_type == ItemType::Movie {
+        set(id::MATCH, vec![parts.matched.label().into()]);
+    }
     out
 }
 
@@ -212,10 +241,17 @@ pub(crate) mod tests {
             path: "/m/file.epub".into(),
             content: Fingerprint([0; 32]),
             size: 10,
+            seconds: None,
             missing_since: None,
         };
-        let parts =
-            Parts { id: ItemId::new(), item_type, added: 0, files: vec![(file, meta, Metadata::new())], edits: vec![] };
+        let parts = Parts {
+            id: ItemId::new(),
+            item_type,
+            added: 0,
+            files: vec![(file, meta, Metadata::new())],
+            edits: vec![],
+            matched: Match::Unknown,
+        };
         Item::resolve(&Catalog::default(), parts)
     }
 
@@ -229,6 +265,7 @@ pub(crate) mod tests {
             path: format!("/m/{n}.mkv").into(),
             content: Fingerprint([0; 32]),
             size: 5,
+            seconds: None,
             missing_since,
         };
         let parts = Parts {
@@ -244,6 +281,7 @@ pub(crate) mod tests {
                 ),
             ],
             edits: vec![("title".into(), vec!["Mine".into()]), ("genre".into(), vec![])],
+            matched: Match::Unknown,
         };
         let item = Item::resolve(&Catalog::default(), parts);
         assert_eq!((item.title(), item.source("title")), ("Mine", Some(Source::Edit)));

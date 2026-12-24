@@ -20,7 +20,7 @@ use app::{App, Cell, Panel};
 use prefs::Prefs;
 use rune::AppSpec;
 use veta_core::Library;
-use veta_core::query::{GroupBy, Layout};
+use veta_core::query::{Condition, GroupBy, Layout, Node, Operator};
 
 fn main() {
     rune::App::new(AppSpec::<App> {
@@ -62,6 +62,25 @@ fn main() {
                 s.panel = Some(Panel::Columns);
             }),
             ("settings", |s| s.show_settings()),
+            // These need a library that's been matched.
+            ("film", |s| {
+                app::films::connect_for_show(s);
+                let mut films = s.library.items().iter().filter(|i| i.film().is_some_and(|f| f.poster.is_some()));
+                if let Some(id) = films.next_back().map(|i| i.id) {
+                    s.show_item(id);
+                }
+            }),
+            ("posters", |s| {
+                app::films::connect_for_show(s);
+                scene_view(s, 2);
+                let matched =
+                    Node::Condition(Condition { property: "match".into(), op: Operator::Is, value: "Matched".into() });
+                s.edit_view(|v| v.filter.children.push(matched));
+            }),
+            ("matches", |s| {
+                app::films::connect_for_show(s);
+                s.show_matches();
+            }),
             ("light", |s| s.prefs.appearance = palette::Appearance::Light),
         ],
         min_size: Some(view::MIN_SIZE),

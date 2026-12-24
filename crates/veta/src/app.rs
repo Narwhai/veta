@@ -1,6 +1,7 @@
 //! The app's state and everything that changes it. Drawing it is `view`'s.
 
 mod editor;
+pub mod films;
 mod keys;
 
 use std::cell::RefCell;
@@ -38,6 +39,8 @@ pub enum Page {
     /// The active view.
     View,
     Item(ItemId),
+    /// Films that could be one of several.
+    Matches,
     Settings,
 }
 
@@ -110,6 +113,9 @@ pub struct App {
     pub prefs: Prefs,
     pub art: Option<Art>,
     waker: Option<Waker>,
+    /// Without a window, so nothing goes online either.
+    headless: bool,
+    pub films: films::Films,
 
     pub scan: Option<Scan>,
     /// Folders changed while one was running, so another has to follow.
@@ -135,6 +141,8 @@ pub struct App {
     /// Cards in a grid's row, and the width they share.
     pub columns: usize,
     grid_width: f32,
+    /// Whether its cards are as wide as film stills, or portrait like covers and posters.
+    pub is_wide: bool,
     /// Goes up when the rows or anything in them changes.
     pub version: u64,
     /// Groups that are folded, by title.
@@ -173,6 +181,8 @@ impl App {
             prefs,
             art: None,
             waker: None,
+            headless: false,
+            films: films::Films::default(),
             scan: None,
             scan_again: false,
             problems: Vec::new(),
@@ -190,6 +200,7 @@ impl App {
             columns: 4,
             // What the window opens with, so the first frame is close.
             grid_width: 928.0,
+            is_wide: false,
             version: 0,
             collapsed: Vec::new(),
             selected: None,
@@ -215,6 +226,7 @@ impl App {
         if let Some(warning) = warnings.first() {
             app.say(warning.clone());
         }
+        app.films.key = TextEdit::new(app.prefs.tmdb_key.clone());
         app.library_changed();
         app
     }
@@ -227,7 +239,9 @@ impl App {
             Err(e) => self.say(format!("Covers aren't available: {e}")),
         }
         self.waker = Some(waker);
+        self.headless = headless;
         if !headless {
+            self.connect();
             self.rescan();
         }
     }
@@ -295,6 +309,8 @@ impl App {
                     self.library_changed();
                     if std::mem::take(&mut self.scan_again) {
                         self.rescan();
+                    } else {
+                        self.look_up();
                     }
                     return true;
                 }
@@ -495,6 +511,8 @@ impl App {
     /// Works out what the active view lists again.
     pub fn refresh(&mut self) {
         self.shown = evaluate(self.view(), self.library.catalog(), self.library.items(), &self.search.text);
+        let types = &self.view().types;
+        self.is_wide = !types.is_empty() && !types.contains(&ItemType::Book) && !self.has_posters();
         self.fit_columns();
         self.lay_rows();
     }
@@ -526,12 +544,6 @@ impl App {
         &items[start.min(items.len())..(start + self.columns).min(items.len())]
     }
 
-    /// Whether the view's cards are as wide as film stills. Books make them portrait.
-    pub fn is_wide(&self) -> bool {
-        let types = &self.view().types;
-        !types.is_empty() && !types.contains(&ItemType::Book)
-    }
-
     /// How wide cards aim to be: the size set, which is for a portrait one.
     pub fn card_size(&self) -> f32 {
         self.view().card_size.unwrap_or(CARD_SIZE).clamp(*CARD_SIZES.start(), *CARD_SIZES.end())
@@ -553,7 +565,7 @@ impl App {
 
     /// As many columns as bring the cards closest to their size. Says whether that changed.
     fn fit_columns(&mut self) -> bool {
-        let size = self.card_size() * if self.is_wide() { WIDE_CARD } else { 1.0 };
+        let size = self.card_size() * if self.is_wide { WIDE_CARD } else { 1.0 };
         let gap = crate::view::CARD_GAP;
         let columns = (((self.grid_width + gap) / (size + gap)).round() as usize).max(1);
         std::mem::replace(&mut self.columns, columns) != columns
@@ -580,6 +592,7 @@ impl App {
     fn go_to(&mut self, page: Page) {
         self.close_panel();
         self.close_editor();
+        self.films.finder = None;
         if page != self.page {
             let left = std::mem::replace(&mut self.page, page);
             if left != Page::View {
@@ -601,6 +614,7 @@ impl App {
     pub fn go_back(&mut self, tx: &mut Tx) {
         self.close_panel();
         self.close_editor();
+        self.films.finder = None;
         self.page = self.history.pop().unwrap_or(Page::View);
         if self.page == Page::View {
             let [x, y] = self.scroll.get();
@@ -670,6 +684,7 @@ impl App {
     pub fn set_type(&mut self, id: ItemId, item_type: ItemType) {
         self.keep(|l| l.set_type(id, item_type));
         self.library_changed();
+        self.look_up();
     }
 
     /// Gives a file an item of its own and shows it.
@@ -744,6 +759,7 @@ pub fn selected_text(text: &str) -> TextEdit {
 /// `AppSpec::poll`: takes what other threads have done, and what's due.
 pub fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.drain_scan();
+    changed |= s.drain_films(tx);
     changed |= s.art.as_ref().is_some_and(Art::drain);
     match s.unsaved_since.map(|at| SAVE_AFTER.saturating_sub(at.elapsed())) {
         Some(Duration::ZERO) => s.save_views(),
@@ -764,6 +780,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
 
 /// `AppSpec::on_close`: saves what's still being typed.
 pub fn on_close(s: &mut App, _tx: &mut Tx) {
+    s.save_key();
     s.close_editor();
     s.close_panel();
 }

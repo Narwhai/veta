@@ -5,11 +5,11 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::backup::{self, Backup};
-use super::{Error, Result, write_view};
+use super::{Error, Result, films, unix_now, write_view};
 use crate::property::ItemType;
 use crate::query::View;
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 pub(super) const V1: &str = "
 -- A removed folder stays, inactive, with its files: nothing typed is lost with it.
@@ -63,6 +63,17 @@ ALTER TABLE views ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
 UPDATE views SET position = rowid;
 PRAGMA user_version = 2;";
 
+const V3: &str = "
+-- Which film an item is, by TMDB's number, or none because a person said so. What TMDB says about
+-- it is in the cache: its terms don't let that be kept for good.
+CREATE TABLE matches (
+    item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    film INTEGER,
+    chosen INTEGER NOT NULL CHECK(chosen IN (0, 1)),
+    CHECK(film IS NOT NULL OR chosen)
+) WITHOUT ROWID;
+PRAGMA user_version = 3;";
+
 /// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
 /// back for the JSON copy that goes with it.
 pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
@@ -86,7 +97,7 @@ pub(super) fn prepare(db: &mut Connection) -> Result<()> {
     if version > VERSION {
         return Err("This library needs a newer version of Veta.".into());
     }
-    for step in [V1, V2].iter().skip(version as usize) {
+    for step in [V1, V2, V3].iter().skip(version as usize) {
         tx.execute_batch(step)?;
     }
     if version == 0 {
@@ -116,6 +127,25 @@ pub(super) fn open_cache(dir: Option<&Path>) -> Result<Connection> {
                  fingerprint BLOB PRIMARY KEY,
                  version INTEGER NOT NULL,
                  image BLOB
+             );
+             CREATE TABLE IF NOT EXISTS films (
+                 id INTEGER PRIMARY KEY,
+                 fetched INTEGER NOT NULL,
+                 film TEXT NOT NULL
+             );
+             -- Items that couldn't be matched, with the films they could be.
+             CREATE TABLE IF NOT EXISTS searches (
+                 item TEXT PRIMARY KEY,
+                 asked TEXT NOT NULL,
+                 searched INTEGER NOT NULL,
+                 films TEXT NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS pictures (
+                 path TEXT NOT NULL,
+                 size TEXT NOT NULL,
+                 fetched INTEGER NOT NULL,
+                 image BLOB,
+                 PRIMARY KEY(path, size)
              );",
         )?;
         db.query_row(
@@ -123,6 +153,7 @@ pub(super) fn open_cache(dir: Option<&Path>) -> Result<Connection> {
             [],
             |_| Ok(()),
         )?;
+        films::expire(&db, unix_now())?;
         Ok(db)
     };
     let Some(dir) = dir else {

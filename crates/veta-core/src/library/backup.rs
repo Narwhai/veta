@@ -92,6 +92,7 @@ impl Library {
                     "added": PartialDate::from_unix(item.added).to_string(),
                     "files": item.files.iter().map(|f| f.path.to_string_lossy()).collect::<Vec<_>>(),
                     "values": values,
+                    "film": item.film().map(|f| f.url()),
                     "edited": item.edited,
                 })
             })

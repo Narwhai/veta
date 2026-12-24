@@ -2,7 +2,7 @@
 
 pub(crate) mod artwork;
 mod epub;
-mod language;
+pub(crate) mod language;
 mod name;
 mod video;
 

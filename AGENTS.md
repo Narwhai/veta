@@ -6,7 +6,7 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 
 - `crates/veta-core`: the library, with no user interface. `value` and `property` say what values
   are, `query` evaluates views, `extract` reads files and their names, `scan` looks through folders,
-  `library` is the database.
+  `library` is the database. `online` looks films up on TMDB and decides which one an item is.
 - `crates/veta`: the app, built with Rune. `app` is its state and everything that changes it, `view`
   draws it, `art` loads covers and stills. The look and many controls come from Peri (`~/Repos/peri`).
 - `crates/veta-cli`: drives the core from a terminal, for development.
@@ -15,6 +15,9 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 
 - Never write to, move or delete a person's files.
 - `library.db` holds only what can't be worked out again. Anything that can goes in `cache.db`.
+- Nothing goes online unless the person turned it on. Tests and snapshots never do: they use a
+  stand-in server on this machine.
+- Never commit a TMDB key, and never give what TMDB says to a model.
 - Scans never touch the database; `Library::apply` does, in one transaction.
 - A schema change is a new migration step in `library/schema.rs`, with a test that opens the old one.
 - When reading a file gives something new, raise `extract::VERSION` so files are read again.
@@ -29,6 +32,9 @@ cargo test --workspace
 
 Try changes to reading or matching on a real library too, kept apart from the person's own:
 `VETA_DATA=$(mktemp -d) cargo run --release -p veta-cli -- add <folder>`, then `coverage`.
+
+`VETA_TMDB_KEY=... VETA_DATA=<copy> cargo run --release -p veta-cli -- match` lists what was matched,
+what's unsure and what wasn't found. Read all of it after changing `online/matching.rs`.
 
 Look at interface changes. `src/main.rs` lists the scenes, and `VETA_DATA` has to be a copy, since
 scenes change views:

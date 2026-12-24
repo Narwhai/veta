@@ -31,7 +31,7 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
     let width = cx.layout_with("items", |r| (r[2] / 4.0).round() * 4.0).unwrap_or(900.0);
     let inner = width - 2.0 * PAD;
     let card_w = (inner - CARD_GAP * (s.columns - 1) as f32) / s.columns as f32;
-    let ratio = if s.is_wide() { WIDE } else { PORTRAIT };
+    let ratio = if s.is_wide { WIDE } else { PORTRAIT };
     let estimate = if grid { card_w / ratio + CARD_TEXT + CARD_GAP } else { table::ROW_H };
     let p = *p;
     let look = (s.prefs.theme.id(), p.dark);
@@ -105,7 +105,7 @@ fn selected_in(s: &App, items: &[usize]) -> Option<usize> {
 
 /// The pictures cards show, so they're built again when one arrives.
 fn pictures(s: &App, items: &[usize]) -> Vec<Option<ImageId>> {
-    let shown = |i: &usize| s.art.as_ref()?.shown(s.library.items()[*i].main_file()?);
+    let shown = |i: &usize| s.art.as_ref()?.shown(&subjects(&s.library.items()[*i]));
     items.iter().map(shown).collect()
 }
 

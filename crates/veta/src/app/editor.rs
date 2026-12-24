@@ -52,10 +52,9 @@ impl App {
     /// that are always offered.
     pub fn listed(&self, item: &Item) -> Vec<&Property> {
         let open = self.editor.as_ref().filter(|e| e.item == item.id).map(|e| &e.cell);
-        // A book's year is only its date's, unless someone says otherwise.
-        let is_said_twice = |p: &Property| {
-            p.id.as_str() == id::YEAR && !item.value(id::PUBLISHED).is_none() && !item.edited.contains(&p.id)
-        };
+        // The year is only its date's, unless someone says otherwise.
+        let has_date = !item.value(id::PUBLISHED).is_none() || !item.value(id::RELEASED).is_none();
+        let is_said_twice = |p: &Property| p.id.as_str() == id::YEAR && has_date && !item.edited.contains(&p.id);
         let is_listed = |p: &Property| {
             let has = !item.value(p.id.as_str()).is_none() && p.applies_to(item.item_type);
             let always = ALWAYS.contains(&p.id.as_str());
