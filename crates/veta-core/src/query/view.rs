@@ -128,6 +128,19 @@ impl View {
         View { id: ViewId(Uuid::now_v7()), name: name.into(), ..self.clone() }
     }
 
+    /// Fits the view to a property's new kind. Says whether that changed it.
+    pub(crate) fn fit_kind(&mut self, property: &PropertyId, kind: Kind) -> bool {
+        let mut changed = self.filter.fit_kind(property, kind);
+        // Notes have no order, and are nobody else's.
+        if kind == Kind::Notes {
+            let sorts = self.sorts.len();
+            self.sorts.retain(|s| s.property != *property);
+            changed |= self.sorts.len() < sorts;
+            changed |= self.group_by.take_if(|g| g.property == *property).is_some();
+        }
+        changed
+    }
+
     pub fn uses(&self, property: &PropertyId) -> bool {
         self.columns.contains(property)
             || self.filter.uses(property)

@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, Runtime};
 use veta_core::Library;
 use veta_core::item::Item;
 use veta_core::online::{Answer, Credit, Film, Match, Role, Service, Work};
-use veta_core::property::ItemType;
+use veta_core::property::{ItemType, id};
 use veta_core::query::{Direction, Node, Operator};
 use veta_core::value::Value;
 
@@ -77,8 +77,35 @@ impl Window {
         self.settle();
     }
 
+    fn click_with(&mut self, mods: Mods, key: &str) {
+        self.rt.physical_input(PhysicalInput::Modifiers(mods));
+        self.click(key);
+        self.rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    fn right_click(&mut self, key: &str) {
+        let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        self.rt.secondary_down(x, y);
+        self.rt.secondary_up(x, y);
+        self.settle();
+    }
+
+    /// Presses the menu's item with this label.
+    fn choose_from_menu(&mut self, label: &str) {
+        let is_it = |e: &rune::ElementInfo| e.role == "menuitem" && e.label.as_deref() == Some(label);
+        let found = self.rt.elements().into_iter().find(is_it);
+        let [x, y, w, h] = found.unwrap_or_else(|| panic!("the menu has no {label}")).visible;
+        self.rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        self.rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        self.settle();
+    }
+
     fn key(&mut self, key: Key) {
-        self.rt.key(KeyEvent { key, mods: Mods::default() });
+        self.key_with(Mods::default(), key);
+    }
+
+    fn key_with(&mut self, mods: Mods, key: Key) {
+        self.rt.key(KeyEvent { key, mods });
         self.settle();
     }
 
@@ -229,7 +256,9 @@ fn a_property_is_made_on_an_items_page() {
 
     w.rt.update(|s, _| s.show_settings());
     w.settle();
-    w.click(&format!("delete-{}", id.as_str()));
+    w.click(&format!("custom-{}", id.as_str()));
+    assert_eq!(w.app().page, Page::Property(id));
+    w.click("delete-property");
     assert!(w.app().notice.as_ref().is_some_and(|n| n.text.contains("2 items have Mood")));
 }
 
@@ -750,4 +779,162 @@ fn books_are_offered_once_films_have_been_answered_for() {
     w.open_item("Dune");
     w.click("film-find");
     assert!(w.has("film-search"));
+}
+
+#[test]
+fn several_things_are_picked_and_changed_at_once() {
+    let mut w = Window::open();
+    let card = |w: &Window, title: &str| format!("card-{}", w.item(title).id);
+    let picked = |w: &Window| {
+        w.app().picked.iter().map(|i| w.app().library.item(*i).unwrap().title().to_owned()).collect::<Vec<_>>()
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    // Alien, Dune, Solenoid, Stalker.
+    let (dune, stalker, alien) = (card(&w, "Dune"), card(&w, "Stalker"), card(&w, "Alien"));
+    assert!(!w.has("pick-bar"));
+    w.click_with(Mods::CMD, &dune);
+    assert_eq!((picked(&w), &w.app().page), (vec!["Dune".to_owned()], &Page::View));
+    w.click_with(Mods::SHIFT, &stalker);
+    assert_eq!(sorted(picked(&w)), ["Dune", "Solenoid", "Stalker"]);
+    // From then on a press picks, and what's picked stays when a search hides it.
+    w.click(&alien);
+    w.click(&stalker);
+    assert_eq!(sorted(picked(&w)), ["Alien", "Dune", "Solenoid"]);
+    w.key(Key::Text("/".into()));
+    w.type_text("dune");
+    assert!(w.has("picked-hidden"));
+    w.key(Key::Escape);
+    assert_eq!(w.app().picked.len(), 3);
+
+    w.click("picked-edit");
+    assert_eq!(w.app().page, Page::Picked);
+    w.click("value-status");
+    w.type_text("Finished");
+    w.key(Key::Enter);
+    let status = |w: &Window, title: &str| w.item(title).value(id::STATUS).clone();
+    for title in ["Alien", "Dune", "Solenoid"] {
+        assert_eq!(status(&w, title), Value::Text("Finished".into()));
+    }
+    assert_eq!(status(&w, "Stalker"), Value::None);
+    assert!(w.app().notice.as_ref().is_some_and(|n| n.text == "Set Status to “Finished” on 3 items."));
+
+    // A list gains a name on all of them, and one that only some have can go to the rest.
+    let dune_id = w.item("Dune").id;
+    w.rt.update(|s, _| s.library.set(dune_id, &id::GENRE.into(), &["Epic".into()]).unwrap());
+    w.rt.update(|s, _| s.library_changed());
+    w.settle();
+    w.click("give-genre-0");
+    let genres = |w: &Window, title: &str| w.item(title).value(id::GENRE).texts().to_vec();
+    assert_eq!((genres(&w, "Alien"), genres(&w, "Stalker")), (vec!["Epic".to_owned()], vec![]));
+    w.click("notice-undo");
+    assert_eq!((genres(&w, "Alien"), genres(&w, "Dune")), (vec![], vec!["Epic".to_owned()]));
+    w.click("value-genre");
+    w.type_text("Space");
+    w.key(Key::Enter);
+    assert_eq!(genres(&w, "Dune"), ["Epic", "Space"]);
+    w.key(Key::Escape);
+    w.click("remove-genre-0");
+    assert_eq!((genres(&w, "Dune"), genres(&w, "Alien")), (vec!["Epic".to_owned()], vec![]));
+
+    // Leaving one out, then all of them, leads back.
+    w.click(&format!("leave-{dune_id}"));
+    assert_eq!(w.app().picked.len(), 2);
+    w.key(Key::Escape);
+    assert_eq!((&w.app().page, w.app().picked.len()), (&Page::View, 2));
+    w.key(Key::Escape);
+    assert!(!w.app().is_picking() && !w.has("pick-bar"));
+    w.key_with(Mods::CMD, Key::Command('a'));
+    assert_eq!(w.app().picked.len(), 4);
+}
+
+#[test]
+fn everything_picked_has_a_menu_and_so_does_a_group() {
+    let mut w = Window::open();
+    let card = |w: &Window, title: &str| format!("card-{}", w.item(title).id);
+    let (dune, alien) = (card(&w, "Dune"), card(&w, "Alien"));
+    w.right_click(&dune);
+    w.choose_from_menu("Pick");
+    w.click(&alien);
+    w.right_click(&alien);
+    w.choose_from_menu("Mark as finished");
+    assert_eq!(w.item("Dune").value(id::STATUS), &Value::Text("Finished".into()));
+    w.click("notice-undo");
+    assert!(w.item("Dune").value(id::STATUS).is_none() && w.item("Alien").value(id::STATUS).is_none());
+
+    w.click("pick-done");
+    let genre = |v: &str| vec![v.to_owned()];
+    let (d, a) = (w.item("Dune").id, w.item("Alien").id);
+    w.rt.update(|s, _| {
+        s.library.set(d, &id::GENRE.into(), &genre("Sci-Fi")).unwrap();
+        s.library.set(a, &id::GENRE.into(), &genre("Science Fiction")).unwrap();
+        s.edit_view(|v| {
+            v.group_by = Some(veta_core::query::GroupBy { property: id::GENRE.into(), direction: Direction::Asc });
+        });
+        s.library_changed();
+    });
+    w.settle();
+    let header = |w: &Window, title: &str| {
+        let n = w.app().shown.sections.iter().position(|s| s.title == title).unwrap();
+        crate::view::row_key(w.app(), crate::app::Row::Header(n))
+    };
+    let sci_fi = header(&w, "Sci-Fi");
+    w.right_click(&sci_fi);
+    w.choose_from_menu("Pick these 1");
+    assert_eq!(w.app().picked.len(), 1);
+    w.click("pick-done");
+
+    // Two names for one thing become one.
+    w.right_click(&sci_fi);
+    w.choose_from_menu("Rename everywhere…");
+    assert_eq!(w.app().page, Page::Property(id::GENRE.into()));
+    w.type_text("science fiction");
+    assert!(w.has("value-joins"));
+    w.key(Key::Enter);
+    assert_eq!(w.item("Dune").value(id::GENRE).texts(), ["science fiction"]);
+    assert_eq!(w.app().library.values(&id::GENRE.into()).len(), 1);
+    w.click("notice-undo");
+    assert_eq!(w.item("Dune").value(id::GENRE).texts(), ["Sci-Fi"]);
+}
+
+#[test]
+fn a_property_changes_kind_after_saying_what_that_does() {
+    let mut w = Window::open();
+    let (dune, alien) = (w.item("Dune").id, w.item("Alien").id);
+    w.rt.update(|s, _| {
+        let mood = s.library.define("Mood", veta_core::value::Kind::Text, &[]).unwrap();
+        s.library.set(dune, &mood, &["calm, vast".into()]).unwrap();
+        s.library.set(alien, &mood, &["7".into()]).unwrap();
+        s.library_changed();
+        s.show_property(&mood);
+    });
+    w.settle();
+    let mood = w.app().library.catalog().find("Mood").unwrap().id.clone();
+    let kind = |w: &Window| w.app().library.catalog().get(&mood).unwrap().kind.label();
+    w.click("kind-Number");
+    assert!(w.has("kind-plan") && kind(&w) == "Text", "“calm, vast” is no number");
+    w.click("keep-kind");
+    w.click("kind-List");
+    w.click("change-kind");
+    assert_eq!(
+        (kind(&w), w.item("Dune").value(mood.as_str()).texts()),
+        ("List", &["calm".to_owned(), "vast".to_owned()][..])
+    );
+    // Nothing is in its way back, so it isn't asked about.
+    w.click("kind-Text");
+    assert_eq!((kind(&w), w.item("Dune").value(mood.as_str()).texts()), ("Text", &["calm, vast".to_owned()][..]));
+    w.click("rename-value-0");
+    w.type_text("8");
+    w.key(Key::Enter);
+    assert_eq!(w.item("Alien").value(mood.as_str()).texts(), ["8"]);
+    w.click("remove-value-0");
+    assert!(w.item("Alien").value(mood.as_str()).is_none());
+    w.click("notice-undo");
+    assert_eq!(w.item("Alien").value(mood.as_str()).texts(), ["8"]);
+    w.click("rename-property");
+    w.type_text("Feeling");
+    w.key(Key::Enter);
+    assert!(w.app().library.catalog().find("Feeling").is_some());
 }

@@ -52,11 +52,11 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
                     Row::Header(g) => {
                         let section = &s.shown.sections[g];
                         let open = !s.collapsed.contains(&section.title);
-                        memo(key.clone(), (s.version, open, look), || header(key, section, open, &p))
+                        memo(key.clone(), (s.version, open, look), || header(key, g, section, open, &p))
                     }
                     Row::Grid { start, section } => {
                         let cards = s.cards(start, section);
-                        let version = (s.version, card_w.to_bits(), selected_in(s, cards), pictures(s, cards), look);
+                        let version = (s.version, card_w.to_bits(), marks(s, cards), pictures(s, cards), look);
                         memo(key.clone(), version, || {
                             let cards = s.cards(start, section).iter().map(|&i| &s.library.items()[i]).map(|i| {
                                 card(
@@ -72,7 +72,7 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
                     }
                     Row::Item { index, .. } => {
                         let is_selected = selected_in(s, &[index]).is_some();
-                        let version = (s.version, is_selected, width.to_bits(), look);
+                        let version = (s.version, marks(s, &[index]), width.to_bits(), look);
                         memo(key.clone(), version, || {
                             table::item_row(s, key, &s.library.items()[index], n, is_selected, &p)
                         })
@@ -102,6 +102,12 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
     if grid { viewport.child(rows) } else { table::framed(s, viewport, rows, width, &p) }
 }
 
+/// Which of `items` the keyboard is on and which are picked, and whether a press picks.
+fn marks(s: &App, items: &[usize]) -> (Option<usize>, Vec<bool>, bool) {
+    let is_picked = |i: &usize| s.picked.contains(&s.library.items()[*i].id);
+    (selected_in(s, items), items.iter().map(is_picked).collect(), s.is_picking())
+}
+
 /// Which of `items` is selected.
 fn selected_in(s: &App, items: &[usize]) -> Option<usize> {
     let selected = s.selected?;
@@ -114,7 +120,7 @@ fn pictures(s: &App, items: &[usize]) -> Vec<Option<ImageId>> {
     items.iter().map(shown).collect()
 }
 
-fn header(key: String, section: &Section, open: bool, p: &Palette) -> El {
+fn header(key: String, n: usize, section: &Section, open: bool, p: &Palette) -> El {
     let title = section.title.clone();
     let keep = key.clone();
     let turn = if open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
@@ -135,6 +141,7 @@ fn header(key: String, section: &Section, open: bool, p: &Palette) -> El {
             s.toggle_group(&title);
             tx.keep_on_screen(&keep);
         })
+        .on_secondary_press(move |s: &mut App, at, _| s.menu = Some((Menu::Section(n), at)))
         .child(icon(&rune_kit::glyphs::TRIANGLE_RIGHT, 12.0).color(p.tx3).icon_rotation(turn).motion(SNAPPY))
         .child(
             text(section.title.clone())
@@ -178,11 +185,9 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
         .help("Open in its app")
         .on_press(move |s: &mut App| s.open(id))
         .child(icon(&icons::OPEN, 15.0).color(p.on_accent));
-    let is_selected = is_listed && s.selected == Some(id);
-    let mut art = artwork(s, picture(s, item), item, ratio, p).w_full();
-    if is_selected {
-        art = art.border(2.0, p.accent);
-    }
+    let is_selected = is_listed && (s.selected == Some(id) || s.picked.contains(&id));
+    let ring = is_selected.then_some(p.accent);
+    let art = ringed_artwork(s, picture(s, item), item, ratio, ring, p).w_full();
     let is_there = s.library.is_available(item);
     let art = match is_there {
         true => art
@@ -195,8 +200,11 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
             .child(open),
         false => art,
     };
+    // At the bottom, where every cover stands, and across from the Open button.
+    let pick = is_listed.then(|| el().pin(Some(8.0), None, None, Some(8.0)).child(picking::pick_box(s, id, 22.0, p)));
+    let art = art.children(pick);
     let missing = (!is_there).then(|| text("Not found").font(SMALL).color(p.red));
-    col()
+    let card = col()
         .key(key)
         .w(width)
         .gap(2.0)
@@ -204,7 +212,6 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
         .cursor(Cursor::Pointer)
         .role("link")
         .label(if under.is_empty() { item.title().to_owned() } else { format!("{}, {under}", item.title()) })
-        .on_press(move |s: &mut App| s.show_item(id))
         .on_secondary_press(move |s: &mut App, at, _| {
             s.selected = Some(id);
             s.menu = Some((Menu::Item(id), at));
@@ -216,7 +223,8 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
             (!under.is_empty())
                 .then(|| marked(text(under.clone()), &under, &words, p).font(SMALL).color(p.tx3).truncate()),
         )
-        .children(missing)
+        .children(missing);
+    if is_listed { picking::pressable(card, id) } else { card.on_press(move |s: &mut App| s.show_item(id)) }
 }
 
 pub fn welcome(s: &App, p: &Palette) -> El {

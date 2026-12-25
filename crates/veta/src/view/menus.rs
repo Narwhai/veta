@@ -1,12 +1,13 @@
-//! Right-click menus: an item's, a view's and a column's.
+//! Right-click menus: of an item or everything picked, a view, a column, a group and a value.
 
 use rune_kit::{MenuItem, context_menu};
 use veta_core::has_status;
+use veta_core::property::Origin;
 use veta_core::query::{Direction, Sort};
 
 use super::*;
 use crate::app::Menu;
-use crate::app::home::{FINISHED, IN_PROGRESS};
+use crate::app::home::{FINISHED, IN_PROGRESS, Shelf};
 
 pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
     let Some((menu, at)) = s.menu.clone() else { return };
@@ -19,6 +20,23 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
         })
     }
     let built = match menu {
+        Menu::Item(id) if s.picked.contains(&id) && s.picked.len() > 1 => {
+            let status = |status: &'static str, word: &str| {
+                item(&format!("Mark as {word}"), move |s, _| {
+                    let picked: Vec<_> = s.picked.iter().copied().collect();
+                    s.set_status(&picked, Some(status));
+                })
+            };
+            built
+                .group_label(format!("{} picked", s.picked.len()))
+                .item(item("Edit properties…", |s, _| s.show_picked()))
+                .separator()
+                .item(status(IN_PROGRESS, "in progress"))
+                .item(status(FINISHED, "finished"))
+                .separator()
+                .item(item("Leave this one out", move |s, _| s.toggle_pick(id)))
+                .item(item("Pick none", |s, _| s.stop_picking()))
+        }
         Menu::Item(id) => {
             let Some(found) = s.library.item(id) else { return };
             let gone = !s.library.is_available(found);
@@ -40,6 +58,7 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                 )
                 .separator()
                 .item(item("Edit properties", move |s, _| s.show_item(id)))
+                .item(item("Pick", move |s, _| s.toggle_pick(id)).disabled(s.picked.contains(&id)))
         }
         Menu::View(id) => {
             let Some(view) = s.views.iter().find(|v| v.id == id) else { return };
@@ -63,7 +82,8 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                     s.edit_view(|v| v.sorts = vec![sort]);
                 }
             };
-            let (widened, hidden) = (id.clone(), id.clone());
+            let (widened, hidden, managed) = (id.clone(), id.clone(), id.clone());
+            let is_managed = property.has_names() || property.origin == Origin::Custom;
             built
                 .group_label(property.name.clone())
                 .item(item("Sort up", sort(Direction::Asc)))
@@ -76,6 +96,36 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                 .item(
                     item("Hide", move |s, _| s.edit_view(|v| v.columns.retain(|c| *c != hidden)))
                         .disabled(id.as_str() == self::id::TITLE),
+                )
+                .separator()
+                .item(item("Values and kind…", move |s, _| s.show_property(&managed)).disabled(!is_managed))
+        }
+        Menu::Section(n) => {
+            let Some(section) = s.shown.sections.get(n) else { return };
+            let count = section.items.len();
+            let built = built
+                .group_label(section.title.clone())
+                .item(item(&format!("Pick these {count}"), move |s, _| s.pick_section(n)).disabled(count == 0));
+            let grouped = s.view().group_by.as_ref().and_then(|g| s.library.catalog().get(&g.property));
+            let name = section.value.texts().first().cloned();
+            match grouped.filter(|p| p.has_names()).zip(name) {
+                Some((property, name)) => {
+                    let id = property.id.clone();
+                    built.separator().item(item("Rename everywhere…", move |s, tx| s.rename_from(&id, &name, tx)))
+                }
+                None => built,
+            }
+        }
+        Menu::Value(id, value) => {
+            let Some(property) = s.library.catalog().get(&id) else { return };
+            let shelf = Shelf::Value(id.clone(), value.clone());
+            let named = value.clone();
+            built
+                .group_label(value)
+                .item(item("Show everything with it", move |s, _| s.show_shelf(shelf.clone())))
+                .item(
+                    item("Rename everywhere…", move |s, tx| s.rename_from(&id, &named, tx))
+                        .disabled(!property.has_names()),
                 )
         }
     };

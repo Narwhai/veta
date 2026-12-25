@@ -104,9 +104,12 @@ impl App {
         self.films.online.knows(item_type)
     }
 
-    /// What to offer looking up: something there is, that nobody has said about yet. One at a time.
+    /// What to offer looking up: something the view could show, that nobody has said about yet. One
+    /// at a time.
     pub fn offered_online(&self) -> Option<Service> {
-        let is_new = |s: &Service| self.prefs.asks(*s).is_none() && self.known_to(*s).next().is_some();
+        let types = &self.view().types;
+        let is_shown = |s: &Service| types.is_empty() || types.iter().any(|t| Service::of(*t) == Some(*s));
+        let is_new = |s: &Service| self.prefs.asks(*s).is_none() && is_shown(s) && self.known_to(*s).next().is_some();
         Service::ALL.into_iter().find(is_new)
     }
 

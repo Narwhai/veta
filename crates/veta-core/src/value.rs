@@ -121,6 +121,46 @@ impl Kind {
         }
     }
 
+    /// Stored values as another kind stores them. `None` when that can't hold them.
+    pub fn convert(self, to: Kind, stored: &[String]) -> Option<Vec<String>> {
+        let value = self.read(stored);
+        let shown = match &value {
+            Value::None => return Some(Vec::new()),
+            // Whole, where showing it runs its lines together.
+            Value::Text(text) => text.clone(),
+            value => self.display(value),
+        };
+        if to == Kind::List {
+            // Several things in one line are why someone wants a list.
+            let pieces: Vec<&str> = match self {
+                Kind::List => return Some(stored.to_vec()),
+                Kind::Text => shown.split(',').collect(),
+                Kind::Notes => shown.lines().collect(),
+                _ => vec![&shown],
+            };
+            let mut out: Vec<String> = Vec::new();
+            for piece in pieces.into_iter().filter(|p| !p.trim().is_empty()) {
+                let piece = to.normalize(piece).ok()?;
+                if !out.iter().any(|o| text_key(o) == text_key(&piece)) {
+                    out.push(piece);
+                }
+            }
+            return Some(out);
+        }
+        // Several can't be one number or date.
+        if value.texts().len() > 1 && !matches!(to, Kind::Text | Kind::Notes) {
+            return None;
+        }
+        let as_one = match (self, to) {
+            (Kind::Notes, Kind::Text) => self.display(&value),
+            (Kind::Date, Kind::DateTime) => format!("{shown} 00:00"),
+            (Kind::DateTime, Kind::Date) => shown.split(' ').next()?.to_owned(),
+            (Kind::DateTime, Kind::Time) => shown.split(' ').nth(1)?.to_owned(),
+            _ => shown,
+        };
+        to.normalize(&as_one).ok().map(|v| vec![v])
+    }
+
     pub fn display(self, value: &Value) -> String {
         match value {
             Value::None => String::new(),
@@ -425,6 +465,31 @@ mod tests {
             (Kind::DateTime, "2020 12:00"),
         ] {
             assert!(kind.normalize(bad).is_err(), "{kind:?} {bad:?}");
+        }
+    }
+
+    #[test]
+    fn values_change_kind_where_they_can() {
+        use Kind::*;
+        let of = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (from, stored, to, want) in [
+            (Text, &["calm, sad, Calm"][..], List, Some(&["calm", "sad"][..])),
+            (List, &["calm", "sad"], Text, Some(&["calm, sad"])),
+            (List, &["7"], Number, Some(&["7"])),
+            (List, &["7", "8"], Number, None),
+            (Notes, &["one\ntwo, three"], List, Some(&["one", "two, three"])),
+            (Notes, &["one\ntwo"], Text, Some(&["one two"])),
+            (Text, &["one"], Notes, Some(&["one"])),
+            (Text, &["9.50"], Number, Some(&["9.5"])),
+            (Text, &["soon"], Date, None),
+            (Number, &["2020"], Date, Some(&["2020"])),
+            (Date, &["2020"], DateTime, None),
+            (Date, &["2020-01-02"], DateTime, Some(&["2020-01-02 00:00"])),
+            (DateTime, &["2020-01-02 09:30"], Date, Some(&["2020-01-02"])),
+            (DateTime, &["2020-01-02 09:30"], Time, Some(&["09:30"])),
+            (Text, &[], Number, Some(&[])),
+        ] {
+            assert_eq!(from.convert(to, &of(stored)), want.map(of), "{from:?} {stored:?} to {to:?}");
         }
     }
 

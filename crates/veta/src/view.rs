@@ -6,8 +6,10 @@ mod filters;
 mod header;
 mod home;
 mod item;
+mod managing;
 mod menus;
 mod merging;
+mod picking;
 mod properties;
 mod series;
 mod settings;
@@ -55,12 +57,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         (Page::Home, _) => home::page(s, &p, cx),
         (Page::Shelf(shelf), _) => home::shelf_page(s, shelf, &p, cx),
         (Page::Matches, _) => films::matches_page(s, &p, &kit),
+        (Page::Picked, _) => picking::page(s, &p, &kit, &mut layer),
+        (Page::Property(id), _) if s.library.catalog().get(id).is_some() => {
+            s.library.catalog().get(id).map_or_else(el, |property| managing::page(s, property, &p, &kit))
+        }
         _ => col()
             .w_full()
             .h_full()
             .child(toolbar::toolbar(s, &p, cx, &kit, &mut layer))
             .children(films::offer(s, &p))
-            .child(content::content(s, &p, cx)),
+            .child(content::content(s, &p, cx))
+            .children(picking::bar(s, &p)),
     };
     let sidebar = (s.tab() == Some(Tab::Library)).then(|| sidebar::sidebar(s, &p, &kit));
     let below = row()
@@ -206,22 +213,32 @@ fn large_picture(s: &App, item: &Item) -> Option<Image> {
 /// An item's picture in a box `ratio` times as wide as it's high, or its type's icon while
 /// it loads or when there is none. The caller sizes it.
 fn artwork(s: &App, image: Option<Image>, item: &Item, ratio: f32, p: &Palette) -> El {
+    ringed_artwork(s, image, item, ratio, None, p)
+}
+
+/// The same with a line around it, whatever its shape.
+fn ringed_artwork(s: &App, image: Option<Image>, item: &Item, ratio: f32, ring: Option<Color>, p: &Palette) -> El {
+    let ring = ring.map(|ink| {
+        let out = Some(-3.0);
+        el().key("ring").pin(out, out, out, out).radius(6.5).border(2.0, ink)
+    });
     // Books come in every shape, with the title across all of it: those are shown whole, standing
     // on the same line. A little is still cropped, so most are the same size.
     let size = image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0);
     let own = size.map(|(w, h)| w as f32 / h as f32).filter(|own| (own / ratio - 1.0).abs() > 0.08);
     if let (Some(image), Some(own)) = (&image, own.filter(|_| item.item_type.is_read())) {
         let whole = el().key("whole").aspect_ratio(own).radius(4.0).pixels_fit(image.pixels(), SurfaceFit::Fill);
-        let whole = if own > ratio { whole.w_full() } else { whole.h_full() };
+        let whole = if own > ratio { whole.w_full() } else { whole.h_full() }.children(ring);
         let faded = if s.library.is_available(item) { 1.0 } else { 0.4 };
         return col().aspect_ratio(ratio).radius(4.0).justify_end().items_center().opacity(faded).child(whole);
     }
     let base = el().aspect_ratio(ratio).radius(4.0).fill(p.ui.alpha(0.45));
     let base = if s.library.is_available(item) { base } else { base.opacity(0.4) };
-    match image {
+    let base = match image {
         Some(image) => base.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => base.center().child(icon(type_icon(item.item_type), 30.0).key("placeholder").color(p.tx3)),
-    }
+    };
+    base.children(ring)
 }
 
 /// The parts of `content` that `words` (lowercased) match, marked.
@@ -286,6 +303,8 @@ fn back_button(s: &App, p: &Palette) -> El {
         Some(Page::Home) => "Home".to_owned(),
         Some(Page::Settings) => "Settings".to_owned(),
         Some(Page::Matches) => "To check".to_owned(),
+        Some(Page::Picked) => format!("{} items", s.picked.len()),
+        Some(Page::Property(id)) => s.library.catalog().get(id).map_or("Back", |p| &p.name).to_owned(),
         Some(Page::Shelf(shelf)) => shelf.title(),
         Some(Page::Item(id)) => s.library.item(*id).map_or("Back", Item::title).to_owned(),
         Some(Page::View) | None => s.view().name.clone(),

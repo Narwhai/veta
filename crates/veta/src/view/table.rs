@@ -202,13 +202,21 @@ fn cell_value<'a>(item: &'a Item, property: &Property) -> &'a Value {
 
 pub fn item_row(s: &App, key: String, item: &Item, n: usize, is_selected: bool, p: &Palette) -> El {
     let (id, fits, words) = (item.id, fits(s), search_words(s));
-    let fill = match is_selected {
+    let fill = match is_selected || s.picked.contains(&id) {
         true => p.selected.alpha(if p.dark { 0.22 } else { 0.16 }),
         false => p.ui.alpha(if n.is_multiple_of(2) { 0.0 } else { 0.14 }),
     };
+    // What it is, or the box that picks it.
     let glyph = icon(type_icon(item.item_type), 15.0).color(p.tx3);
-    let mut r = row()
+    let glyph = if s.is_picking() { glyph.opacity(0.0) } else { glyph.group_opacity(1.0, 0.0) };
+    let lead = el()
+        .size(LEAD_W, LEAD_W)
+        .center()
+        .child(glyph)
+        .child(el().pin(Some(1.0), None, None, Some(1.0)).child(picking::pick_box(s, id, 18.0, p)));
+    let mut r = picking::pressable(row(), id)
         .key(key)
+        .hover_group()
         .w_full()
         .h(ROW_H)
         .px(8.0)
@@ -220,19 +228,18 @@ pub fn item_row(s: &App, key: String, item: &Item, n: usize, is_selected: bool, 
         .cursor(Cursor::Pointer)
         .role("row")
         .label(item.title().to_owned())
-        .on_press(move |s: &mut App| s.show_item(id))
         .on_secondary_press(move |s: &mut App, at, _| {
             s.selected = Some(id);
             s.menu = Some((Menu::Item(id), at));
         })
-        .child(el().w(LEAD_W).center().child(glyph));
+        .child(lead);
     for column in columns(s) {
         let is_title = column.id.as_str() == self::id::TITLE;
         let content = match shown(column.kind, cell_value(item, column)) {
             None if is_title => item.title().to_owned(),
             content => content.unwrap_or_default(),
         };
-        let ink = match (is_title, item.is_available()) {
+        let ink = match (is_title, s.library.is_available(item)) {
             (true, true) => p.tx,
             (true, false) => p.tx3,
             (false, _) => p.tx2,

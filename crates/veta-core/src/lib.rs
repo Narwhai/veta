@@ -10,4 +10,6 @@ pub mod query;
 pub mod scan;
 pub mod value;
 
-pub use library::{Artwork, Error, Library, Merged, Report, Result, Root, RootId, has_status};
+pub use library::{
+    Artwork, Before, Change, Error, KindPlan, Library, Merged, Report, Result, Root, RootId, has_status,
+};

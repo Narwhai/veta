@@ -1,29 +1,35 @@
-//! The item page's properties. Every value edits in place: press it, type, Enter. A value that was
+//! Properties as an item's page lists them. Every value edits in place: press it, type, Enter. A value that was
 //! edited says so, and can go back to what the file says.
 
 use rune::Key;
 use rune_kit::{Placement, TextArea, popover};
 use veta_core::item::Source;
-use veta_core::property::{Property, PropertyId};
+use veta_core::online::Service;
+use veta_core::property::{Origin, Property, PropertyId};
 
 use super::*;
-use crate::app::{Cell, Editor};
+use crate::app::{Cell, Editor, Menu, Target};
 
 const NAME_W: f32 = 132.0;
-const CELL_H: f32 = 28.0;
+pub const CELL_H: f32 = 28.0;
 /// How much of a note shows at rest, and how tall its field grows before it scrolls.
 const NOTE_LINES: usize = 8;
 const NOTE_FIELD_LINES: usize = 16;
 
 pub fn properties(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -> El {
-    let editor = s.editor.as_ref().filter(|e| e.item == item.id);
+    let target = Target::Item(item.id);
+    let editor = s.editor.as_ref().filter(|e| e.target == target);
     let rows = s.listed(item).into_iter().map(|property| line(item, property, editor, p, kit));
     let rows: Vec<El> = rows.collect();
+    col().key("properties").w_full().gap(2.0).children(rows).child(ending(s, target, editor, p, kit, layer))
+}
+
+/// Under the rows: a way to add one, what's wrong with what was typed, and the open cell's menu.
+pub fn ending(s: &App, target: Target, editor: Option<&Editor>, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -> El {
     layer.extend(editor.filter(|e| e.error.is_none()).and_then(|e| menu(s, e, p, kit)));
     let error = editor
         .and_then(|e| e.error.clone())
         .map(|e| text(e).key("property-error").role("alert").font(SMALL).color(p.red).wrap());
-    let id = item.id;
     let add = match editor.map(|e| (&e.cell, e)) {
         Some((Cell::Add, e)) => row().w(260.0).child(field(e, "Property name", kit)),
         Some((Cell::Kind(name), _)) => row()
@@ -36,24 +42,43 @@ pub fn properties(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<
         _ => row().child(
             menu_row("add-property", &icons::PLUS, "Add property", p)
                 .focusable(true)
-                .on_press(move |s: &mut App, tx: &mut Tx| open(s, id, Cell::Add, tx)),
+                .on_press(move |s: &mut App, tx: &mut Tx| open(s, target, Cell::Add, tx)),
         ),
     };
-    col().key("properties").w_full().gap(2.0).children(rows).child(el().pt(4.0).child(add)).children(error)
+    col().w_full().child(el().pt(4.0).child(add)).children(error)
 }
 
-fn open(s: &mut App, item: veta_core::item::ItemId, cell: Cell, tx: &mut Tx) {
-    s.edit_cell(item, cell);
+pub fn open(s: &mut App, target: Target, cell: Cell, tx: &mut Tx) {
+    s.edit_cell(target, cell);
     tx.focus("property-input", true);
     tx.scroll_into_view("property-input");
 }
 
+/// A property's name before its value. Pressing it leads to the property's own page.
+pub fn name_of(property: &Property, detail: &str, p: &Palette) -> El {
+    let id = property.id.clone();
+    let name = text(property.name.clone()).font(BODY).color(p.tx3).pt(5.0).truncate().help(detail.to_owned());
+    let name = match property.has_names() || property.origin == Origin::Custom {
+        true => name
+            .key(format!("name-of-{}", id.as_str()))
+            .cursor(Cursor::Pointer)
+            .role("link")
+            .on_press(move |s: &mut App| s.show_property(&id)),
+        false => name,
+    };
+    el().w(NAME_W).child(name)
+}
+
 fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, kit: &Kit) -> El {
-    let (item_id, id) = (item.id, property.id.clone());
+    let (target, id) = (Target::Item(item.id), property.id.clone());
     let cell = Cell::Value(id.clone());
     let from = match item.source(id.as_str()) {
         Some(Source::Edit) => "Edited here",
-        Some(Source::Online) => "From TMDB",
+        Some(Source::Online) => Service::of(item.item_type).map_or("Looked up", |s| match s {
+            Service::Tmdb => "From TMDB",
+            Service::MangaUpdates => "From MangaUpdates",
+            Service::OpenLibrary => "From Open Library",
+        }),
         Some(Source::File) => "From the file",
         Some(Source::Name) => "Guessed from the file's name",
         Some(Source::Parts) if item.is_series() => "From what's in it",
@@ -61,13 +86,7 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
         Some(Source::Computed) => "Worked out by Veta",
         _ => "Not set",
     };
-    let name = text(property.name.clone())
-        .font(BODY)
-        .color(p.tx3)
-        .w(NAME_W)
-        .pt(5.0)
-        .truncate()
-        .help(format!("{} · {from}", property.kind.label()));
+    let name = name_of(property, &format!("{} · {from}", property.kind.label()), p);
     let value = match editor.filter(|e| e.cell == cell) {
         Some(e) if property.kind == Kind::Notes => note_field(e, &cell, kit),
         Some(e) if property.kind == Kind::List => {
@@ -76,7 +95,7 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
             col().grow(1.0).gap(4.0).children(chips).child(row().w_full().child(field(e, "Add a value…", kit)))
         }
         Some(e) => row().grow(1.0).child(field(e, property.kind.placeholder(), kit)),
-        None => at_rest(item, property, p).on_press(move |s: &mut App, tx: &mut Tx| open(s, item_id, cell.clone(), tx)),
+        None => at_rest(item, property, p).on_press(move |s: &mut App, tx: &mut Tx| open(s, target, cell.clone(), tx)),
     };
     // Going back is offered where there's something to go back to, or nothing at all.
     let back = item.edited.contains(&id).then(|| {
@@ -91,7 +110,7 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
         let glyph = if item.unedited(id.as_str()).is_some() { &icons::UNDO } else { &rune_kit::glyphs::CLOSE };
         icon_button(format!("reset-{}", id.as_str()), glyph, &help, p)
             .group_opacity(0.35, 1.0)
-            .on_press(move |s: &mut App| s.reset_value(item_id, &id))
+            .on_press(move |s: &mut App| s.reset_value(target, &id))
     });
     row()
         .key(format!("property-{}", property.id.as_str()))
@@ -132,7 +151,8 @@ fn at_rest(item: &Item, property: &Property, p: &Palette) -> El {
 
 fn chips(item: &Item, id: &PropertyId, p: &Palette) -> El {
     let (fill, ink) = p.list_chip();
-    let item_id = item.id;
+    let id_of_menu = id.clone();
+    let target = Target::Item(item.id);
     let chip = |(n, value): (usize, &String)| {
         let (id, removed, label) = (id.clone(), value.clone(), format!("Remove {value}"));
         let remove = el()
@@ -147,9 +167,13 @@ fn chips(item: &Item, id: &PropertyId, p: &Palette) -> El {
             .preserve_focus_on_press(true)
             .label(label.clone())
             .help(label)
-            .on_press(move |s: &mut App| s.remove_from_list(item_id, &id, &removed))
+            .on_press(move |s: &mut App| s.remove_from_list(target, &id, &removed))
             .child(icon(&rune_kit::glyphs::CLOSE, 9.0).color(ink));
+        let (of_menu, in_menu) = (id_of_menu.clone(), value.clone());
         row()
+            .on_secondary_press(move |s: &mut App, at, _| {
+                s.menu = Some((Menu::Value(of_menu.clone(), in_menu.clone()), at));
+            })
             .pl(7.0)
             .pr(3.0)
             .py(1.0)
@@ -166,7 +190,7 @@ fn chips(item: &Item, id: &PropertyId, p: &Palette) -> El {
 }
 
 /// The open cell's field. Enter accepts, Escape cancels, and leaving it saves a value.
-fn field(editor: &Editor, placeholder: &'static str, kit: &Kit) -> El {
+pub fn field(editor: &Editor, placeholder: &'static str, kit: &Kit) -> El {
     let cell = editor.cell.clone();
     TextInput::new(&editor.input)
         .label(placeholder)
@@ -215,7 +239,7 @@ fn field(editor: &Editor, placeholder: &'static str, kit: &Kit) -> El {
 
 /// A note's field, as tall as what's in it. Enter starts a new line; Escape and leaving it save,
 /// so nothing written is lost.
-fn note_field(editor: &Editor, cell: &Cell, kit: &Kit) -> El {
+pub fn note_field(editor: &Editor, cell: &Cell, kit: &Kit) -> El {
     let cell = cell.clone();
     TextArea::new(&editor.input)
         .label("Note")
@@ -321,11 +345,11 @@ fn menu(s: &App, editor: &Editor, p: &Palette, kit: &Kit) -> Option<El> {
                     },
                 )
             });
-            let item = editor.item;
+            let target = editor.target;
             let choose = |(n, property): (usize, &Property)| {
                 let id = property.id.clone();
                 option(format!("add-{}", id.as_str()), &property.name, property.kind.label(), at == Some(n))
-                    .on_press(move |s: &mut App, tx: &mut Tx| open(s, item, Cell::Value(id.clone()), tx))
+                    .on_press(move |s: &mut App, tx: &mut Tx| open(s, target, Cell::Value(id.clone()), tx))
             };
             (create.into_iter().chain(s.addable().into_iter().enumerate().map(choose)).collect(), "property-input")
         }

@@ -19,6 +19,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         match s.page {
             _ if s.editor.is_some() => s.editor = None,
+            Page::Property(_) if s.manager.renaming.is_some() || s.manager.kind.is_some() => {
+                (s.manager.renaming, s.manager.kind) = (None, None);
+            }
+            Page::View if s.is_picking() => s.stop_picking(),
             Page::View if !s.search.text.is_empty() => s.clear_search(),
             _ if s.is_at_root() => return false,
             _ => s.go_back(tx),
@@ -48,10 +52,18 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    if s.page == Page::View && ev.is_command('a') {
+        s.pick_all();
+        return true;
+    }
     if s.page != Page::View || m.alt || m.cmd || m.ctrl {
         return false;
     }
     match ev.key {
+        Key::Text(ref t) if t == " " => match s.selected {
+            Some(id) => s.toggle_pick(id),
+            None => return false,
+        },
         Key::Left => s.move_selection(-1, 0, tx),
         Key::Right => s.move_selection(1, 0, tx),
         Key::Up => s.move_selection(0, -1, tx),
@@ -72,7 +84,7 @@ impl App {
     }
 
     /// The items of a row, empty for a group's header.
-    fn in_row(&self, row: Row) -> Vec<usize> {
+    pub(super) fn in_row(&self, row: Row) -> Vec<usize> {
         match row {
             Row::Header(_) => Vec::new(),
             Row::Grid { start, section } => self.cards(start, section).to_vec(),

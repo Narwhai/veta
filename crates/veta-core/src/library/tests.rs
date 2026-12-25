@@ -326,7 +326,7 @@ fn properties_people_make_work_like_the_others() {
         |p: &PropertyId, op, value: &str| Node::Condition(Condition { property: p.clone(), op, value: value.into() });
     view.filter.children = vec![condition(&mood, Operator::Has, "calm"), condition(&mood, Operator::Contains, "cal")];
     library.save_view(view.clone()).unwrap();
-    assert_eq!(library.rename_value(&mood, "calm", "Still").unwrap(), 2);
+    assert_eq!(library.rename_value(&mood, "calm", "Still").unwrap().items, 2);
     let shown = |library: &Library| {
         let view = library.views().last().unwrap();
         evaluate(view, library.catalog(), library.items(), "").order.len()
@@ -339,7 +339,7 @@ fn properties_people_make_work_like_the_others() {
     assert_eq!(shown(&library), 2);
 
     // What files say can be renamed too, and two names for one thing become one.
-    assert_eq!(library.rename_value(&id::GENRE.into(), "sci-fi", "SF").unwrap(), 2);
+    assert_eq!(library.rename_value(&id::GENRE.into(), "sci-fi", "SF").unwrap().items, 2);
     assert_eq!(library.item(b).unwrap().value(id::GENRE).texts(), ["SF"]);
     library.reset(b, &id::GENRE.into()).unwrap();
     assert_eq!(library.item(b).unwrap().value(id::GENRE).texts(), ["SF", "Sci-fi"]);
@@ -667,16 +667,16 @@ fn a_series_is_as_far_along_as_its_parts() {
     let status = |l: &Library| find(l, "Monster").value(id::STATUS).clone();
     let next = |l: &Library| l.next_in(find(l, "Monster")).map(|i| i.id);
     assert_eq!((status(&library), next(&library)), (Value::None, Some(ids[0])));
-    library.set_all(&ids[1..2], &id::STATUS.into(), &["Finished".into()]).unwrap();
+    library.change(&ids[1..2], &id::STATUS.into(), Change::Set(&["Finished".into()])).unwrap();
     assert_eq!((status(&library), next(&library)), (text("In progress"), Some(ids[2])), "on from the last one");
-    library.set_all(&ids[2..4], &id::STATUS.into(), &["finished".into()]).unwrap();
+    library.change(&ids[2..4], &id::STATUS.into(), Change::Set(&["finished".into()])).unwrap();
     assert_eq!(next(&library), Some(ids[0]), "what was skipped");
     library.mark_opened(ids[0]).unwrap();
-    library.set_all(&ids[..1], &id::STATUS.into(), &["Finished".into()]).unwrap();
+    library.change(&ids[..1], &id::STATUS.into(), Change::Set(&["Finished".into()])).unwrap();
     let series = find(&library, "Monster");
     assert_eq!((status(&library), next(&library)), (text("Finished"), None));
     assert_eq!((series.value(id::PARTS_FINISHED), series.opened.is_some()), (&Value::Number(4.0), true));
-    library.set_all(&ids, &id::STATUS.into(), &[]).unwrap();
+    library.change(&ids, &id::STATUS.into(), Change::Reset).unwrap();
     assert_eq!(status(&library), Value::None);
 }
 
@@ -774,4 +774,85 @@ fn a_library_from_a_newer_version_is_left_alone() {
     let db = Connection::open(place.path("data/library.db")).unwrap();
     db.pragma_update(None, "user_version", 99).unwrap();
     assert!(Library::open(&place.path("data")).is_err());
+}
+
+#[test]
+fn many_items_change_at_once_and_back() {
+    let place = Place::new();
+    place.book("books/a.epub", "A", "X", "<dc:subject>Essays</dc:subject><dc:subject>Art</dc:subject>");
+    place.book("books/b.epub", "B", "Y", "<dc:subject>essays</dc:subject>");
+    place.book("books/c.epub", "C", "Z", "");
+    let mut library = place.library();
+    let ids: Vec<ItemId> = library.items().iter().map(|i| i.id).collect();
+    let genre: PropertyId = id::GENRE.into();
+    let all = |l: &Library| -> Vec<Vec<String>> {
+        ids.iter().map(|i| l.item(*i).unwrap().value(id::GENRE).texts().to_vec()).collect()
+    };
+    let before = all(&library);
+
+    // Only what has to change does, and an edit from before comes back as it was.
+    library.set(ids[2], &genre, &["Poetry".into()]).unwrap();
+    let added = library.change(&ids, &genre, Change::Add("ESSAYS")).unwrap();
+    assert_eq!((added.items, &all(&library)[2][..]), (1, &["Poetry".to_owned(), "Essays".to_owned()][..]));
+    let removed = library.change(&ids, &genre, Change::Remove("essays")).unwrap();
+    assert_eq!((removed.items, all(&library)), (3, vec![vec!["Art".into()], vec![], vec!["Poetry".into()]]));
+    let set = library.change(&ids, &genre, Change::Set(&["Art".into()])).unwrap();
+    assert_eq!((set.items, library.values(&genre)), (2, vec![("Art".into(), 3)]));
+    for step in [set, removed, added] {
+        library.undo(&step).unwrap();
+    }
+    assert_eq!(all(&library)[2], ["Poetry"]);
+    let reset = library.change(&ids, &genre, Change::Reset).unwrap();
+    assert_eq!((reset.items, all(&library)), (1, before));
+    assert!(library.items().iter().all(|i| i.edited.is_empty()));
+
+    let emptied = library.change(&ids, &genre, Change::Set(&[])).unwrap();
+    assert_eq!((emptied.items, library.values(&genre)), (2, vec![]));
+    library.undo(&emptied).unwrap();
+    assert_eq!(library.values(&genre), [("Art".into(), 1), ("Essays".into(), 2)]);
+    assert!(library.change(&ids, &id::RATING.into(), Change::Set(&["good".into()])).is_err());
+    assert!(library.change(&ids, &id::STATUS.into(), Change::Add("Finished")).is_err(), "it holds one");
+
+    let renamed = library.rename_value(&genre, "Essays", "Art").unwrap();
+    assert_eq!((renamed.items, library.values(&genre)), (2, vec![("Art".into(), 2)]));
+    library.undo(&renamed).unwrap();
+    assert_eq!(library.values(&genre).len(), 2);
+}
+
+#[test]
+fn a_propertys_kind_changes_with_its_values_and_filters() {
+    let place = Place::new();
+    ["a", "b", "c"].iter().for_each(|n| drop(place.book(&format!("books/{n}.epub"), n, n, "")));
+    let mut library = place.library();
+    let ids: Vec<ItemId> = library.items().iter().map(|i| i.id).collect();
+    let mood = library.define("Mood", Kind::Text, &[]).unwrap();
+    for (id, value) in ids.iter().zip(["calm, sad", "7", "calm"]) {
+        library.set(*id, &mood, &[value.into()]).unwrap();
+    }
+    let mut view = View::new("Calm", []);
+    view.filter.children =
+        vec![Node::Condition(Condition { property: mood.clone(), op: Operator::Is, value: "calm".into() })];
+    library.save_view(view).unwrap();
+    let shown = |l: &Library| evaluate(l.views().last().unwrap(), l.catalog(), l.items(), "").order.len();
+    assert_eq!(shown(&library), 1);
+
+    let plan = library.plan_kind(&mood, Kind::Number).unwrap();
+    assert_eq!((plan.same, plan.changed.len(), plan.hidden), (1, 0, vec!["calm".into(), "calm, sad".into()]));
+    let plan = library.plan_kind(&mood, Kind::List).unwrap();
+    assert_eq!((plan.same, plan.changed), (2, vec![("calm, sad".into(), vec!["calm".into(), "sad".into()])]));
+
+    let to_list = library.set_kind(&mood, Kind::List).unwrap();
+    assert_eq!(library.item(ids[0]).unwrap().value(mood.as_str()).texts(), ["calm", "sad"]);
+    assert_eq!(shown(&library), 2, "a list has what a text is");
+    library.undo(&to_list).unwrap();
+    assert_eq!((library.catalog().get(&mood).unwrap().kind, shown(&library)), (Kind::Text, 1));
+
+    // Nothing is lost by going to a kind that can't hold it.
+    library.set_kind(&mood, Kind::Number).unwrap();
+    assert_eq!(library.item(ids[0]).unwrap().value(mood.as_str()), &Value::None);
+    assert_eq!(library.item(ids[1]).unwrap().value(mood.as_str()), &Value::Number(7.0));
+    library.set_kind(&mood, Kind::Text).unwrap();
+    assert_eq!(library.item(ids[0]).unwrap().value(mood.as_str()), &text("calm, sad"));
+    assert!(library.set_kind(&mood, Kind::Size).is_err());
+    assert!(library.set_kind(&id::GENRE.into(), Kind::Text).is_err());
 }

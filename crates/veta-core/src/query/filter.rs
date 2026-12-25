@@ -322,6 +322,31 @@ impl Group {
         })
     }
 
+    /// Has conditions on a property ask what its new kind can answer. Says whether any changed.
+    pub(crate) fn fit_kind(&mut self, property: &PropertyId, kind: Kind) -> bool {
+        self.children.iter_mut().fold(false, |changed, n| {
+            changed
+                | match n {
+                    Node::Group(g) => g.fit_kind(property, kind),
+                    Node::Condition(c) if c.property != *property => false,
+                    Node::Condition(c) => {
+                        let ops = Operator::for_kind(kind);
+                        // The nearest there is: a list has what a text is.
+                        let op = match c.op {
+                            op if ops.contains(&op) => op,
+                            Operator::Is if ops.contains(&Operator::Has) => Operator::Has,
+                            Operator::IsNot if ops.contains(&Operator::HasNot) => Operator::HasNot,
+                            Operator::Has if ops.contains(&Operator::Is) => Operator::Is,
+                            Operator::HasNot if ops.contains(&Operator::IsNot) => Operator::IsNot,
+                            Operator::IsNot | Operator::HasNot => Operator::DoesNotContain,
+                            _ => ops[0],
+                        };
+                        std::mem::replace(&mut c.op, op) != op
+                    }
+                }
+        })
+    }
+
     /// Follows a renamed value in conditions that name it exactly. Says whether any did.
     pub(crate) fn rename_value(&mut self, property: &PropertyId, from: &str, to: &str) -> bool {
         self.children.iter_mut().fold(false, |changed, n| {

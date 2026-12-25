@@ -149,6 +149,28 @@ impl Property {
         if self.id.as_str() == id::STATUS { &STATUSES } else { &[] }
     }
 
+    /// Whether it's about one thing alone, so no two share a value: a title, an ISBN.
+    pub fn is_own(&self) -> bool {
+        const OWN: [&str; 10] = [
+            id::TITLE,
+            id::ENGLISH_TITLE,
+            id::ORIGINAL_TITLE,
+            id::DESCRIPTION,
+            id::ISBN,
+            id::IMDB,
+            id::TMDB,
+            id::SERIES_NUMBER,
+            id::EPISODE,
+            id::CHAPTER,
+        ];
+        OWN.contains(&self.id.as_str())
+    }
+
+    /// Whether its values are names that things share, so one can be renamed on all of them.
+    pub fn has_names(&self) -> bool {
+        matches!(self.kind, Kind::Text | Kind::List) && self.origin != Origin::Computed && !self.is_own()
+    }
+
     pub fn applies_to(&self, t: ItemType) -> bool {
         self.types.is_empty() || self.types.contains(&t)
     }

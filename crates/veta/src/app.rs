@@ -4,11 +4,13 @@ mod editor;
 pub mod films;
 pub mod home;
 mod keys;
+mod managing;
 mod merging;
+mod picking;
 pub mod series;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -19,16 +21,18 @@ use veta_core::item::{Item, ItemId};
 use veta_core::property::{ItemType, Property, PropertyId};
 use veta_core::query::{Evaluated, Layout, Sort, View, ViewId, evaluate};
 use veta_core::scan::{self, Found, Stage};
-use veta_core::{Library, Merged, RootId};
+use veta_core::{Before, Library, Merged, RootId};
 
 use crate::art::Art;
 use crate::files;
 use crate::palette::{Appearance, Theme};
 use crate::prefs::{CARD_SIZE, CARD_SIZES, Prefs};
 
-pub use editor::{Cell, Editor};
+pub use editor::{Cell, Editor, Target};
 pub use keys::on_key;
+pub use managing::Manager;
 pub use merging::Merger;
+pub use picking::Shared;
 
 /// How long after the last change a view is saved. Dragging a slider or typing a filter changes
 /// it many times a second.
@@ -68,6 +72,10 @@ pub enum Page {
     Shelf(home::Shelf),
     /// Films that could be one of several.
     Matches,
+    /// Changing everything that's picked.
+    Picked,
+    /// A property's name, kind and values.
+    Property(PropertyId),
     Settings,
 }
 
@@ -87,6 +95,10 @@ pub enum Menu {
     Item(ItemId),
     View(ViewId),
     Column(PropertyId),
+    /// A group of the view, by index into its sections.
+    Section(usize),
+    /// A value of a property that holds names.
+    Value(PropertyId, String),
 }
 
 /// A row of the list.
@@ -140,6 +152,8 @@ pub enum Undo {
     /// A deleted view, with where it was.
     View(Box<View>, usize),
     Merge(Box<Merged>),
+    /// Changes to many items, in the order they were made.
+    Change(Vec<Before>),
 }
 
 pub struct App {
@@ -190,7 +204,16 @@ pub struct App {
     pub version: u64,
     /// Groups that are folded, by title.
     pub collapsed: Vec<String>,
+    /// The one the keyboard is on.
     pub selected: Option<ItemId>,
+    pub picked: BTreeSet<ItemId>,
+    /// The last one picked, where a Shift-press ranges from.
+    pick_anchor: Option<ItemId>,
+    /// What the picked ones have in common, while their page shows.
+    shared: Vec<(PropertyId, Shared)>,
+    /// The properties on that page that show all their names.
+    pub unfolded: Vec<PropertyId>,
+    pub manager: Manager,
     pub scroll: Live<[f32; 2]>,
 
     pub panel: Option<Panel>,
@@ -252,6 +275,11 @@ impl App {
             version: 0,
             collapsed: Vec::new(),
             selected: None,
+            picked: BTreeSet::new(),
+            pick_anchor: None,
+            shared: Vec::new(),
+            unfolded: Vec::new(),
+            manager: Manager::default(),
             scroll: Live::new([0.0, 0.0]),
             panel: None,
             open_select: None,
@@ -529,6 +557,12 @@ impl App {
                 self.keep(|l| l.unmerge(&merged));
                 self.library_changed();
             }
+            Some(Undo::Change(before)) => {
+                self.save_views();
+                self.close_editor();
+                self.keep(|l| before.iter().rev().try_for_each(|b| l.undo(b)));
+                self.views_changed();
+            }
             None => {}
         }
     }
@@ -557,16 +591,19 @@ impl App {
     pub fn library_changed(&mut self) {
         self.counts = vec![0; self.views.len()];
         (0..self.views.len()).for_each(|i| self.count(i));
-        if let Page::Item(id) = self.page
-            && self.library.item(id).is_none()
-        {
-            // What's left to go back to may be its page too.
-            self.page = if self.tab() == Some(Tab::Home) { Page::Home } else { Page::View };
-            self.history.clear();
+        let library = &self.library;
+        let is_there = |page: &Page| match page {
+            Page::Item(id) => library.item(*id).is_some(),
+            Page::Property(id) => library.catalog().get(id).is_some(),
+            _ => true,
+        };
+        self.history.retain(is_there);
+        if !is_there(&self.page) {
+            let root = if self.tab() == Some(Tab::Home) { Page::Home } else { Page::View };
+            self.page = self.history.pop().unwrap_or(root);
             self.editor = None;
         }
-        let library = &self.library;
-        self.history.retain(|page| !matches!(page, Page::Item(id) if library.item(*id).is_none()));
+        self.picks_changed();
         self.home.update(&self.library);
         self.update_next();
         self.refresh();

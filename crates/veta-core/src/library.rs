@@ -6,6 +6,7 @@
 mod apply;
 mod artwork;
 mod backup;
+mod change;
 mod films;
 mod schema;
 mod series;
@@ -28,6 +29,7 @@ use crate::value::{Kind, Value, text_key};
 
 pub use apply::Report;
 pub use artwork::Artwork;
+pub use change::{Before, Change, KindPlan};
 pub use series::has_status;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -399,20 +401,7 @@ impl Library {
     /// Sets a property on an item, over whatever its files say. No values hides what they say.
     pub fn set(&mut self, item: ItemId, property: &PropertyId, values: &[String]) -> Result<()> {
         let property = self.catalog.get(property).ok_or("Unknown property")?;
-        if property.origin == Origin::Computed {
-            return Err(format!("{} is worked out by Veta.", property.name).into());
-        }
-        if property.kind != Kind::List && values.len() > 1 {
-            return Err(format!("{} holds one value.", property.name).into());
-        }
-        let mut stored: Vec<String> = Vec::new();
-        for value in values {
-            let value = property.kind.normalize(value)?;
-            let value = self.spelling(property, &value).unwrap_or(value);
-            if !stored.iter().any(|s| text_key(s) == text_key(&value)) {
-                stored.push(value);
-            }
-        }
+        let stored = self.stored(property, values)?;
         let id = property.id.clone();
         write_edit(&self.db, item, &id, &stored)?;
         self.changed(item, &id)
@@ -432,27 +421,6 @@ impl Library {
     fn changed(&mut self, item: ItemId, property: &PropertyId) -> Result<()> {
         let is_part = self.item(item).is_some_and(|i| i.item_type.series().is_some());
         if is_part && property.as_str() == id::SERIES { self.regather(item) } else { self.refresh(item) }
-    }
-
-    /// Sets a property on many items at once, or with no values goes back on all of them to what
-    /// their files say.
-    pub fn set_all(&mut self, items: &[ItemId], property: &PropertyId, values: &[String]) -> Result<()> {
-        let kind = self.catalog.get(property).ok_or("Unknown property")?.kind;
-        let stored = values.iter().map(|v| kind.normalize(v)).collect::<std::result::Result<Vec<_>, _>>()?;
-        let tx = self.begin()?;
-        for item in items {
-            match stored.is_empty() {
-                true => {
-                    _ = tx.execute(
-                        "DELETE FROM edits WHERE item = ? AND property = ?",
-                        params![item.to_string(), property.as_str()],
-                    )?
-                }
-                false => write_edit(&tx, *item, property, &stored)?,
-            }
-        }
-        tx.commit()?;
-        self.reload()
     }
 
     /// How the library already spells a reusable value: "autumn" is "Autumn" if that's in use.
@@ -692,44 +660,6 @@ impl Library {
             return Err("That property name is already taken.".into());
         }
         Ok(name.to_owned())
-    }
-
-    /// Renames a value on every item that shows it, and in the views that name it exactly. If the
-    /// new name is already in use, the two become one. Gives how many items changed.
-    pub fn rename_value(&mut self, property: &PropertyId, from: &str, to: &str) -> Result<usize> {
-        let property = self.catalog.get(property).ok_or("Unknown property")?.clone();
-        if !matches!(property.kind, Kind::Text | Kind::List) || property.origin == Origin::Computed {
-            return Err(format!("{}'s values can't be renamed.", property.name).into());
-        }
-        let to = property.kind.normalize(to)?;
-        let mut changes: Vec<(ItemId, Vec<String>)> = Vec::new();
-        for item in &self.items {
-            let shown = item.value(property.id.as_str()).texts();
-            if !shown.iter().any(|v| text_key(v) == text_key(from)) {
-                continue;
-            }
-            let mut values: Vec<String> = Vec::new();
-            for value in shown {
-                let value = if text_key(value) == text_key(from) { &to } else { value };
-                if !values.iter().any(|v| text_key(v) == text_key(value)) {
-                    values.push(value.clone());
-                }
-            }
-            changes.push((item.id, values));
-        }
-        let mut views = self.views.clone();
-        let renamed: Vec<bool> = views.iter_mut().map(|v| v.filter.rename_value(&property.id, from, &to)).collect();
-        let tx = self.begin()?;
-        for (item, values) in &changes {
-            write_edit(&tx, *item, &property.id, values)?;
-        }
-        for (view, _) in views.iter().zip(renamed).filter(|(_, renamed)| *renamed) {
-            write_view(&tx, view)?;
-        }
-        tx.commit()?;
-        self.views = views;
-        self.reload()?;
-        Ok(changes.len())
     }
 
     // Views

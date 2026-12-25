@@ -16,7 +16,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-use app::{App, Cell, Panel};
+use app::{App, Cell, Panel, Target};
 use prefs::Prefs;
 use rune::AppSpec;
 use veta_core::Library;
@@ -55,13 +55,13 @@ fn main() {
             ("editing", |s| {
                 if let Some(id) = s.shown.order.first().map(|&i| s.library.items()[i].id) {
                     s.show_item(id);
-                    s.edit_cell(id, Cell::Value("status".into()));
+                    s.edit_cell(Target::Item(id), Cell::Value("status".into()));
                 }
             }),
             ("adding", |s| {
                 if let Some(id) = s.shown.order.first().map(|&i| s.library.items()[i].id) {
                     s.show_item(id);
-                    s.edit_cell(id, Cell::Add);
+                    s.edit_cell(Target::Item(id), Cell::Add);
                 }
             }),
             ("filter", |s| {
@@ -108,6 +108,35 @@ fn main() {
                     s.show_item(id);
                     s.merger = Some(app::Merger { item: id, input: Default::default() });
                 }
+            }),
+            // A few books picked, in the view and on their page.
+            ("picking", |s| {
+                scene_view(s, 1);
+                let some: Vec<_> = s.shown.order.iter().step_by(2).take(5).map(|&i| s.library.items()[i].id).collect();
+                some.into_iter().for_each(|id| s.toggle_pick(id));
+            }),
+            ("picking-rows", |s| {
+                s.edit_view(|v| v.layout = Layout::Table);
+                let some: Vec<_> = s.shown.order.iter().skip(2).take(4).map(|&i| s.library.items()[i].id).collect();
+                some.into_iter().for_each(|id| s.toggle_pick(id));
+            }),
+            ("picked", |s| {
+                scene_view(s, 1);
+                let some: Vec<_> = s.shown.order.iter().take(14).map(|&i| s.library.items()[i].id).collect();
+                some.into_iter().for_each(|id| s.toggle_pick(id));
+                s.show_picked();
+            }),
+            ("property", |s| s.show_property(&"genre".into())),
+            // One of someone's own, about to become a list.
+            ("kind", |s| {
+                let Ok(mood) = s.library.define("Mood", veta_core::value::Kind::Text, &[]) else { return };
+                let ids: Vec<_> = s.library.items().iter().take(6).map(|i| i.id).collect();
+                for (id, value) in ids.iter().zip(["calm, vast", "sad", "calm", "tense", "sad, slow", "warm"]) {
+                    let _ = s.library.set(*id, &mood, &[value.to_owned()]);
+                }
+                s.library_changed();
+                s.show_property(&mood);
+                s.choose_kind(&mood, veta_core::value::Kind::List);
             }),
             // PDFs, as books and as documents.
             ("pdfs", |s| {

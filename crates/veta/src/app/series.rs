@@ -3,6 +3,7 @@
 use veta_core::item::{Item, ItemId};
 use veta_core::property::{ItemType, id};
 use veta_core::value::Value;
+use veta_core::{Before, Change};
 
 use super::App;
 use super::home::FINISHED;
@@ -76,23 +77,30 @@ impl App {
 
     /// Sets how far along things are, or clears it. Finishing a series finishes all of it.
     pub fn set_status(&mut self, items: &[ItemId], status: Option<&str>) {
-        let property = id::STATUS.into();
-        let values: Vec<String> = status.map(str::to_owned).into_iter().collect();
-        let series = |s: &App| -> Vec<Item> {
-            items.iter().filter_map(|i| s.library.item(*i)).filter(|i| i.is_series()).cloned().collect()
-        };
-        let series = series(self);
-        self.keep(|l| {
-            if status.is_none_or(|s| s == FINISHED) && !series.is_empty() {
-                // Its own status would hide what its parts add up to.
-                let own: Vec<ItemId> = series.iter().map(|i| i.id).collect();
-                let inside: Vec<ItemId> = series.iter().flat_map(|i| i.children.clone()).collect();
-                l.set_all(&own, &property, &[])?;
-                return l.set_all(&inside, &property, &values);
+        match self.change_status(items, status) {
+            Ok(before) if items.len() > 1 => {
+                let value: Vec<String> = status.map(str::to_owned).into_iter().collect();
+                self.say_changed(&id::STATUS.into(), Change::Set(&value), before);
             }
-            l.set_all(items, &property, &values)
-        });
+            Ok(_) => {}
+            Err(e) => self.say(e.to_string()),
+        }
         self.library_changed();
+    }
+
+    /// Does so, and gives back what it replaced.
+    pub(super) fn change_status(&mut self, items: &[ItemId], status: Option<&str>) -> veta_core::Result<Vec<Before>> {
+        let property = id::STATUS.into();
+        let value: Vec<String> = status.map(str::to_owned).into_iter().collect();
+        let change = if value.is_empty() { Change::Reset } else { Change::Set(&value) };
+        if !status.is_none_or(|s| s == FINISHED) {
+            return Ok(vec![self.library.change(items, &property, change)?]);
+        }
+        // A series' own status would hide what its parts add up to.
+        let (series, mut all): (Vec<ItemId>, Vec<ItemId>) =
+            items.iter().partition(|i| self.library.item(**i).is_some_and(Item::is_series));
+        all.extend(series.iter().filter_map(|i| self.library.item(*i)).flat_map(|i| i.children.iter().copied()));
+        Ok(vec![self.library.change(&series, &property, Change::Reset)?, self.library.change(&all, &property, change)?])
     }
 
     /// The types something can be changed to: what a file of its kind can be.

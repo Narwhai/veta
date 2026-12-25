@@ -195,6 +195,16 @@ pub fn shelf_page(s: &App, shelf: &Shelf, p: &Palette, cx: &mut Cx<App>) -> El {
     let kept = shelf.clone();
     let keep = button("keep-shelf", &icons::PLUS, "Make a view of this", false, p)
         .on_press(move |s: &mut App, tx: &mut Tx| s.keep_shelf(&kept, tx));
+    let renamed = match shelf {
+        Shelf::Value(id, value) if s.library.catalog().get(id).is_some_and(|p| p.has_names()) => {
+            Some((id.clone(), value.clone()))
+        }
+        _ => None,
+    };
+    let rename = renamed.map(|(id, value)| {
+        button("rename-shelf", &icons::EDIT, "Rename…", false, p)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.rename_from(&id, &value, tx))
+    });
     let head = col().w_full().px(PAD).pt(10.0).pb(16.0).gap(10.0).child(back_button(s, p)).child(
         row()
             .w_full()
@@ -209,6 +219,7 @@ pub fn shelf_page(s: &App, shelf: &Shelf, p: &Palette, cx: &mut Cx<App>) -> El {
                     .child(text(shelf.title()).key("shelf-title").font(PAGE_TITLE).color(p.tx).truncate())
                     .child(text(format!("{what}  ·  {count}")).key("shelf-about").font(BODY).color(p.tx3)),
             )
+            .children(rename)
             .child(keep),
     );
     let inner = cx.layout_with("shelf", |r| (r[2] / 4.0).round() * 4.0).unwrap_or(1180.0) - 2.0 * PAD;

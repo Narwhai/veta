@@ -2,7 +2,7 @@
 //! and what the last scan couldn't read.
 
 use rune::ScrollSpec;
-use veta_core::property::Origin;
+use veta_core::property::{Origin, Property};
 
 use veta_core::online::Service;
 
@@ -24,7 +24,7 @@ pub fn page(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(films::service_settings(s, Service::OpenLibrary, p))
         .child(films::service_settings(s, Service::MangaUpdates, p))
         .child(appearance(s, p))
-        .child(properties(s, p, kit))
+        .child(properties(s, p))
         .children(problems(s, p));
     col().key("settings-page").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(body)
 }
@@ -97,45 +97,44 @@ fn appearance(s: &App, p: &Palette) -> El {
         .child(row_of("Mode", mode))
 }
 
-fn properties(s: &App, p: &Palette, kit: &Kit) -> El {
-    let rows: Vec<El> = s
-        .library
-        .catalog()
-        .iter()
-        .filter(|property| property.origin == Origin::Custom)
-        .map(|property| {
-            let (id, removed) = (property.id.clone(), property.id.clone());
-            let line = line(format!("custom-{}", id.as_str()), p);
-            if let Some((_, edit)) = s.naming.as_ref().filter(|(naming, _)| *naming == id) {
-                let field = name_field(
-                    edit,
-                    "Property name",
-                    kit,
-                    |s| s.naming_input(),
-                    App::finish_naming,
-                    |s| s.naming = None,
-                );
-                return line.child(field.key("property-name"));
-            }
-            let name = property.name.clone();
-            line.child(text(property.name.clone()).font(BODY).color(p.tx).grow(1.0).shrink().truncate())
-                .child(text(property.kind.label()).font(SMALL).color(p.tx3))
-                .child(icon_button(format!("rename-{}", id.as_str()), &icons::EDIT, "Rename", p).on_press(
-                    move |s: &mut App| {
-                        s.naming = Some((id.clone(), crate::app::selected_text(&name)));
-                    },
-                ))
-                .child(
-                    icon_button(format!("delete-{}", removed.as_str()), &icons::TRASH, "Delete", p)
-                        .on_press(move |s: &mut App| s.delete_property(&removed)),
-                )
-        })
-        .collect();
-    let about = match rows.is_empty() {
-        true => "Properties you make yourself are listed here. Make one with “Add property” on an item's page.",
-        false => "The ones you made. One can be deleted once no item or view uses it.",
-    };
-    section("settings-properties", "Your properties", about, p).children(rows)
+/// The properties there are, each leading to its own page.
+fn properties(s: &App, p: &Palette) -> El {
+    let (own, vetas): (Vec<&Property>, Vec<&Property>) =
+        s.library.catalog().iter().partition(|property| property.origin == Origin::Custom);
+    let rows = own.into_iter().map(|property| {
+        let id = property.id.clone();
+        line(format!("custom-{}", id.as_str()), p)
+            .hover(p.ui.alpha(0.3))
+            .cursor(Cursor::Pointer)
+            .role("link")
+            .focusable(true)
+            .label(property.name.clone())
+            .on_press(move |s: &mut App| s.show_property(&id))
+            .child(text(property.name.clone()).font(BODY).color(p.tx).grow(1.0).shrink().truncate())
+            .child(text(property.kind.label()).font(SMALL).color(p.tx3))
+            .child(icon(&icons::FORWARD, 13.0).color(p.tx3))
+    });
+    let is_used = |p: &&Property| p.has_names() && s.library.items().iter().any(|i| !i.value(p.id.as_str()).is_none());
+    let chips = vetas.into_iter().filter(is_used).map(|property| {
+        let id = property.id.clone();
+        text(property.name.clone())
+            .key(format!("manage-{}", id.as_str()))
+            .font(BODY)
+            .color(p.tx)
+            .px(10.0)
+            .py(5.0)
+            .radius(5.0)
+            .fill(p.ui.alpha(0.3))
+            .hover(p.ui.alpha(0.5))
+            .cursor(Cursor::Pointer)
+            .role("link")
+            .focusable(true)
+            .on_press(move |s: &mut App| s.show_property(&id))
+    });
+    let about = "Press one to rename its values everywhere, or to change what kind it is if you made it. “Add property” on an item's page makes a new one.";
+    section("settings-properties", "Properties", about, p)
+        .children(rows)
+        .child(row().w_full().gap(6.0).flex_wrap().children(chips))
 }
 
 fn problems(s: &App, p: &Palette) -> Option<El> {

@@ -32,6 +32,15 @@ cargo run --release -p veta
 - **An item's page** has its properties. Press a value to change it. An edited one can go back to
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
   makes a new one.
+- **Several at once:** Ctrl+click things, or press the box that shows as you point at one. From then
+  on a click picks; Shift+click takes everything in between and Ctrl+A all of the view. *Edit
+  properties…* changes a property on all of them, and says what they have in common first. Right-click
+  a group's heading to pick all of it.
+- **A property's page** lists every value it has, to rename or take away everywhere. Renaming one to
+  another's name makes them one, and views that filter by it follow. Press a property's name to get
+  there, or right-click a value. Your own properties can change kind there too: text to a list, say.
+  Veta says what that does to their values first.
+- Changes to many things at once can be undone from the message that says so.
 - **Films** can be looked up on [TMDB](https://www.themoviedb.org) for posters, directors, casts and
   more. It's off until you turn it on, and sends TMDB only titles, directors,
   years and IMDb IDs. The ones Veta
@@ -45,7 +54,7 @@ cargo run --release -p veta
   needs no key, and sends Open Library only ISBNs, titles and authors.
 - **Two copies** of the same thing become one with *Merge…* on its page, which first shows what looks
   alike. Only Veta's list changes, never the files. A file can be given its own page again.
-- **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
+- **Keys:** arrows move through a view, Enter opens an item's page and Space picks it. `/` or Ctrl+F searches,
   Ctrl+O opens the file, Escape goes back. Ctrl+1 and Ctrl+2 switch tabs.
 
 There's a command-line tool for the same library, too:

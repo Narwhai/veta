@@ -1,6 +1,7 @@
-//! Editing an item's properties on its page, one cell at a time.
+//! Editing properties, one cell at a time: an item's on its page, or those of everything picked.
 
 use rune::TextEdit;
+use veta_core::Change;
 use veta_core::item::{Item, ItemId};
 use veta_core::property::{Origin, Property, PropertyId, id};
 use veta_core::value::{Kind, Value, text_key};
@@ -11,6 +12,14 @@ use super::{App, selected_text};
 const ALWAYS: [&str; 2] = [id::STATUS, id::RATING];
 /// How many suggestions show at once.
 const SUGGESTED: usize = 8;
+
+/// Whose properties are being edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Item(ItemId),
+    /// Everything that's picked.
+    Picked,
+}
 
 /// The cell that's open.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +32,7 @@ pub enum Cell {
 }
 
 pub struct Editor {
-    pub item: ItemId,
+    pub target: Target,
     pub cell: Cell,
     pub input: TextEdit,
     /// The suggestion the arrow keys are on.
@@ -51,7 +60,7 @@ impl App {
     /// The properties an item's page lists: the ones that say something, that someone edited, or
     /// that are always offered.
     pub fn listed(&self, item: &Item) -> Vec<&Property> {
-        let open = self.editor.as_ref().filter(|e| e.item == item.id).map(|e| &e.cell);
+        let open = self.editor.as_ref().filter(|e| e.target == Target::Item(item.id)).map(|e| &e.cell);
         // The year is only its date's, unless someone says otherwise.
         let has_date = !item.value(id::PUBLISHED).is_none() || !item.value(id::RELEASED).is_none();
         // So is whichever of a film's titles it goes by.
@@ -76,35 +85,52 @@ impl App {
             .collect()
     }
 
-    /// Opens a cell on the item page, saving the one that was open.
-    pub fn edit_cell(&mut self, item: ItemId, cell: Cell) {
-        if self.editor.as_ref().is_some_and(|e| e.item == item && e.cell == cell) {
+    /// The value a target has, if it's the same all over.
+    fn held(&self, target: Target, id: &PropertyId) -> Value {
+        match target {
+            Target::Item(item) => self.library.item(item).map_or(Value::None, |i| i.value(id.as_str()).clone()),
+            Target::Picked => self.shared(id).and_then(|s| s.common()).cloned().unwrap_or(Value::None),
+        }
+    }
+
+    /// Opens a cell, saving the one that was open.
+    pub fn edit_cell(&mut self, target: Target, cell: Cell) {
+        if self.editor.as_ref().is_some_and(|e| e.target == target && e.cell == cell) {
             return;
         }
         self.close_editor();
         let (mut input, mut choices) = (selected_text(""), Vec::new());
-        if let (Cell::Value(id), Some(found)) = (&cell, self.library.item(item)) {
+        if let Cell::Value(id) = &cell {
             let Some(property) = self.library.catalog().get(id) else { return };
             choices = self.library.choices(id);
-            let value = found.value(id.as_str());
-            if let Value::Text(text) = value {
+            let value = self.held(target, id);
+            if let Value::Text(text) = &value {
                 input = selected_text(text);
             } else if property.kind != Kind::List {
-                input = selected_text(&property.kind.display(value));
+                input = selected_text(&property.kind.display(&value));
             }
             if property.kind == Kind::Notes {
                 // Typing carries on from the end of a note, and replaces anything shorter.
                 input.anchor = input.focus;
             }
         }
-        self.editor = Some(Editor { item, cell, input, highlighted: None, error: None, choices });
+        self.editor = Some(Editor { target, cell, input, highlighted: None, error: None, choices });
     }
 
     /// Values to offer for what's typed so far.
     pub fn suggestions(&self) -> Vec<&str> {
         let Some(editor) = &self.editor else { return Vec::new() };
         let Cell::Value(id) = &editor.cell else { return Vec::new() };
-        let has = self.library.item(editor.item).map_or(&[][..], |i| i.value(id.as_str()).texts());
+        let has: Vec<&str> = match editor.target {
+            Target::Item(item) => self
+                .library
+                .item(item)
+                .into_iter()
+                .flat_map(|i| i.value(id.as_str()).texts())
+                .map(String::as_str)
+                .collect(),
+            Target::Picked => self.shared(id).map(|s| s.on_all(self.picked.len())).unwrap_or_default(),
+        };
         let is_new = |c: &str| !has.iter().any(|v| text_key(v) == text_key(c));
         let typed = text_key(editor.typed());
         editor
@@ -119,12 +145,19 @@ impl App {
     /// Properties to add that match what's typed so far.
     pub fn addable(&self) -> Vec<&Property> {
         let Some(editor) = &self.editor else { return Vec::new() };
-        let Some(item) = self.library.item(editor.item) else { return Vec::new() };
-        let listed: Vec<&PropertyId> = self.listed(item).into_iter().map(|p| &p.id).collect();
+        let (listed, types) = match editor.target {
+            Target::Item(item) => {
+                let Some(item) = self.library.item(item) else { return Vec::new() };
+                (self.listed(item), vec![item.item_type])
+            }
+            Target::Picked => (self.listed_on_picked(), self.picked_types()),
+        };
+        let listed: Vec<&PropertyId> = listed.into_iter().map(|p| &p.id).collect();
         let typed = text_key(editor.typed());
         let fits = |p: &&Property| {
             p.origin != Origin::Computed
-                && p.applies_to(item.item_type)
+                && types.iter().all(|t| p.applies_to(*t))
+                && (editor.target != Target::Picked || !p.is_own())
                 && !listed.contains(&&p.id)
                 && text_key(&p.name).contains(&typed)
         };
@@ -140,7 +173,7 @@ impl App {
     /// Takes what's typed or highlighted. A list's field stays open for the next one.
     pub fn accept(&mut self) {
         let Some(editor) = &self.editor else { return };
-        let (item, typed) = (editor.item, editor.input.text.trim().to_owned());
+        let (target, typed) = (editor.target, editor.input.text.trim().to_owned());
         match editor.cell.clone() {
             Cell::Value(id) => {
                 let choice = editor.highlighted.and_then(|n| self.suggestions().get(n).map(|s| (*s).to_owned()));
@@ -150,9 +183,9 @@ impl App {
                 let picked = editor.highlighted.and_then(|n| self.addable().get(n).map(|p| p.id.clone()));
                 let named = || self.library.catalog().find(&typed).map(|p| p.id.clone());
                 match picked.or_else(named) {
-                    Some(id) => self.edit_cell(item, Cell::Value(id)),
+                    Some(id) => self.edit_cell(target, Cell::Value(id)),
                     None if typed.is_empty() => self.editor = None,
-                    None => self.edit_cell(item, Cell::Kind(typed)),
+                    None => self.edit_cell(target, Cell::Kind(typed)),
                 }
             }
             Cell::Kind(_) => {
@@ -168,9 +201,9 @@ impl App {
         let Cell::Kind(name) = &editor.cell else { return };
         match self.library.define(name, kind, &[]) {
             Ok(id) => {
-                let item = editor.item;
+                let target = editor.target;
                 self.library_changed();
-                self.edit_cell(item, Cell::Value(id));
+                self.edit_cell(target, Cell::Value(id));
             }
             Err(e) => editor.error = Some(e.to_string()),
         }
@@ -178,61 +211,48 @@ impl App {
 
     /// Sets the open cell's property. A list gains the value.
     pub fn set_value(&mut self, id: &PropertyId, value: &str) {
-        let Some(editor) = &self.editor else { return };
-        let (Some(item), Some(property)) = (self.library.item(editor.item), self.library.catalog().get(id)) else {
-            return;
-        };
-        let (item_id, is_list) = (item.id, property.kind == Kind::List);
-        let old = item.value(id.as_str());
-        let values: Vec<String> = match value.is_empty() {
-            true if is_list || old.is_none() => return self.editor = None,
-            true => return self.clear_value(item_id, id),
-            false if is_list => old.texts().iter().cloned().chain([value.to_owned()]).collect(),
-            false if property.kind.parse(value).as_ref() == Some(old) => return self.editor = None,
-            false => vec![value.to_owned()],
-        };
-        self.write(item_id, id, Some(&values));
-        if is_list && let Some(editor) = self.editor.as_mut().filter(|e| e.error.is_none()) {
+        let Some(target) = self.editor.as_ref().map(|e| e.target) else { return };
+        let Some(kind) = self.library.catalog().get(id).map(|p| p.kind) else { return };
+        let old = self.held(target, id);
+        match value.is_empty() {
+            true if kind == Kind::List || old.is_none() => return self.editor = None,
+            true => return self.clear_value(target, id),
+            false if kind == Kind::List => self.write(target, id, Change::Add(value)),
+            false if kind.parse(value).as_ref() == Some(&old) => return self.editor = None,
+            false => self.write(target, id, Change::Set(&[value.to_owned()])),
+        }
+        let Some(editor) = self.editor.as_mut().filter(|e| e.error.is_none()) else { return };
+        if kind == Kind::List {
             editor.input = selected_text("");
             editor.highlighted = None;
-        } else if self.editor.as_ref().is_some_and(|e| e.error.is_none()) {
+        } else {
             self.editor = None;
         }
     }
 
     /// Empties a property: back to nothing, or over what the files say.
-    pub fn clear_value(&mut self, item: ItemId, id: &PropertyId) {
-        let Some(found) = self.library.item(item) else { return };
-        let is_said = found.unedited(id.as_str()).is_some() || !found.edited.contains(id);
-        self.write(item, id, is_said.then_some(&[][..]));
+    pub fn clear_value(&mut self, target: Target, id: &PropertyId) {
+        self.write(target, id, Change::Set(&[]));
         if self.editor.as_ref().is_some_and(|e| e.error.is_none()) {
             self.editor = None;
         }
     }
 
-    /// Goes back to what an item's files say.
-    pub fn reset_value(&mut self, item: ItemId, id: &PropertyId) {
+    /// Goes back to what the files say.
+    pub fn reset_value(&mut self, target: Target, id: &PropertyId) {
         self.editor = None;
-        self.write(item, id, None);
+        self.write(target, id, Change::Reset);
     }
 
-    pub fn remove_from_list(&mut self, item: ItemId, id: &PropertyId, value: &str) {
-        let Some(found) = self.library.item(item) else { return };
-        let left: Vec<String> = found.value(id.as_str()).texts().iter().filter(|v| *v != value).cloned().collect();
-        if left.is_empty() {
-            let open = self.editor.take_if(|e| e.cell == Cell::Value(id.clone()));
-            self.clear_value(item, id);
-            self.editor = open.or(self.editor.take());
-        } else {
-            self.write(item, id, Some(&left));
-        }
+    pub fn remove_from_list(&mut self, target: Target, id: &PropertyId, value: &str) {
+        self.write(target, id, Change::Remove(value));
     }
 
-    /// Writes an edit, or drops it. An error goes under the open cell, or in the notice.
-    fn write(&mut self, item: ItemId, id: &PropertyId, values: Option<&[String]>) {
-        let result = match values {
-            Some(values) => self.library.set(item, id, values),
-            None => self.library.reset(item, id),
+    /// Writes a change. An error goes under the open cell, or in the notice.
+    pub fn write(&mut self, target: Target, id: &PropertyId, change: Change) {
+        let result = match target {
+            Target::Item(item) => self.library.change(&[item], id, change).map(|_| ()),
+            Target::Picked => self.change_picked(id, change),
         };
         match (result, &mut self.editor) {
             (Ok(()), _) => self.library_changed(),

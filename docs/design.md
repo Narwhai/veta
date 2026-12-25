@@ -95,6 +95,23 @@ Veta's own properties are in the code and people's are rows, but both are found 
 alike. Renaming a value also rewrites the views that name it, in the same transaction, which is why
 views are in the database and values need no ids of their own.
 
+## Changing many things
+
+`Library::change` sets, adds to, takes from or resets one property on any number of items, and only
+writes to the ones it changes. It gives back a `Before`: the edits it replaced, as they were stored.
+`undo` puts those back, so undoing twenty changes one by one ends where they began. Renaming a value
+and changing a property's kind give one too, with the views they changed.
+
+A renamed value is an edit on each item that has it, over what its files or TMDB say. So something
+new that comes with the old name keeps the old name. Remembering renames, and applying them to what
+comes later, would need a table of its own.
+
+**Kinds.** Values are stored as text whatever their kind, so changing one mostly means reading them
+differently. Only what would read wrong is written anew: text with commas becomes several values of a
+list, and a list one line. What can't be read as the new kind stays stored, unseen, and is there
+again if the kind is changed back. `plan_kind` says all of that before anything happens, and the app
+only asks when there's something to say. Filters keep the nearest question: "is" becomes "has".
+
 ## Matching
 
 `online` looks movies and shows up on TMDB, manga on MangaUpdates, and books on Open Library. Which
@@ -206,12 +223,10 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. Editing several items at once, renaming a value everywhere (the core does it already), and
-   changing a property's kind.
-2. Audiobooks, albums (opened in Peri) and games. Calibre import.
-3. The Graph tab, and people as records, so one person can be an author, a director and a composer.
+1. Audiobooks, albums (opened in Peri) and games. Calibre import.
+2. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
-4. The EPUB reader, below. Then comics, PDF and video.
+3. The EPUB reader, below. Then comics, PDF and video.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading
 positions will belong to the file, since copies differ, and be stored with the text around them so
