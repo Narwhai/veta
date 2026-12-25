@@ -89,6 +89,18 @@ fn main() {
             }),
             ("show", |s| scene_series(s, ItemType::Show)),
             ("comic", |s| scene_series(s, ItemType::Comic)),
+            // PDFs, as books and as documents.
+            ("pdfs", |s| {
+                scene_view(s, 1);
+                s.edit_view(|v| {
+                    v.types = vec![ItemType::Book, ItemType::Document];
+                    v.filter.children = vec![Node::Condition(Condition {
+                        property: "format".into(),
+                        op: Operator::Has,
+                        value: "PDF".into(),
+                    })];
+                });
+            }),
             ("originals", |s| {
                 scene_view(s, 2);
                 s.set_titles(Titles::Original);

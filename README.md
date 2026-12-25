@@ -7,7 +7,7 @@ for music.
 
 Your files are only read, never moved, renamed or changed.
 
-**Status:** early. The app shows ebooks (EPUB), comics and manga (CBZ), films, shows and other videos,
+**Status:** early. The app shows ebooks (EPUB), PDFs, comics and manga (CBZ), films, shows and other videos,
 and opens them in your usual apps. See
 [docs/design.md](docs/design.md) for the design, the decisions behind it and what's next.
 

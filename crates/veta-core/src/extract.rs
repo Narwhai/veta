@@ -5,6 +5,7 @@ mod comic;
 mod epub;
 pub(crate) mod language;
 mod name;
+mod pdf;
 mod video;
 
 use std::path::Path;
@@ -21,6 +22,7 @@ const VIDEOS: [&str; 7] = ["mkv", "mp4", "m4v", "mov", "avi", "webm", "m2ts"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Epub,
+    Pdf,
     /// Pictures in a zip.
     Comic,
     Video,
@@ -32,6 +34,7 @@ impl Format {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
             "epub" => Some(Format::Epub),
+            "pdf" => Some(Format::Pdf),
             "cbz" => Some(Format::Comic),
             e if VIDEOS.contains(&e) => Some(Format::Video),
             _ => None,
@@ -51,6 +54,7 @@ pub enum Failure {
 pub fn read(path: &Path, format: Format) -> Result<Metadata, Failure> {
     match format {
         Format::Epub => epub::read(path),
+        Format::Pdf => pdf::read(path),
         Format::Comic => comic::read(path),
         Format::Video => video::read(path),
     }
@@ -66,6 +70,11 @@ pub fn describe(path: &Path, reading: Option<&Metadata>) -> (ItemType, Metadata,
         let is_part = [id::SERIES_NUMBER, id::CHAPTER].iter().any(|id| file.contains_key(*id));
         let is_part = is_part && file.contains_key(id::SERIES);
         return (if is_part { ItemType::Volume } else { guessed }, file, name);
+    }
+    if format == Format::Pdf {
+        let written = file.get(id::TITLE).and_then(|t| pdf::uncapitalized(t.first()?, path));
+        file.extend(written.map(|t| (id::TITLE.into(), vec![t])));
+        return (pdf::item_type(&file), file, pdf::guess(path));
     }
     let (mut item_type, name) = name::guess(path, format);
     if format == Format::Video {
@@ -92,6 +101,7 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
     };
     let of_type = match item_type {
         ItemType::Book => joined("book", &[id::TITLE, id::AUTHOR]),
+        ItemType::Document => joined("document", &[id::TITLE, id::AUTHOR]),
         ItemType::Movie => joined("movie", &[id::TITLE, id::YEAR]),
         // One without a season counts through all of them.
         ItemType::Episode => joined("episode", &[id::SERIES, id::SEASON, id::EPISODE])
@@ -105,6 +115,33 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
     let isbns = get(id::ISBN).into_iter().flatten().map(|v| format!("isbn:{v}"));
     let ids = [id::IMDB, id::TMDB].into_iter().filter_map(|k| joined(k, &[k]));
     of_type.into_iter().chain(isbns).chain(ids).collect()
+}
+
+/// The ISBN-13 in an identifier ("urn:isbn:…", "978-…", Verso's "a978…"), checked by its last digit. An ISBN-10 is
+/// turned into the ISBN-13 for the same book.
+fn isbn(identifier: &str) -> Option<String> {
+    let lower = identifier.to_lowercase();
+    let value =
+        lower.rsplit(':').next()?.trim_start_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).trim_end();
+    if value.chars().any(|c| !(c.is_ascii_digit() || matches!(c, '-' | ' ' | 'x'))) {
+        return None;
+    }
+    let digits: Vec<u32> = value.chars().filter_map(|c| if c == 'x' { Some(10) } else { c.to_digit(10) }).collect();
+    let check = |twelve: &[u32]| {
+        (10 - twelve.iter().enumerate().map(|(i, d)| if i % 2 == 0 { *d } else { d * 3 }).sum::<u32>() % 10) % 10
+    };
+    let thirteen = match digits.len() {
+        13 if digits[..2] == [9, 7] && digits[12] == check(&digits[..12]) => digits,
+        10 if digits.iter().enumerate().map(|(i, d)| d * (10 - i as u32)).sum::<u32>() % 11 == 0 => {
+            let mut twelve = vec![9, 7, 8];
+            twelve.extend(&digits[..9]);
+            twelve.push(check(&twelve));
+            twelve
+        }
+        _ => return None,
+    };
+    // An x is only a check digit in an ISBN-10, which the sums above don't all rule out.
+    thirteen.iter().map(|&d| char::from_digit(d, 10)).collect()
 }
 
 /// Letters and digits only, lowercased, so punctuation and spacing don't tell titles apart.

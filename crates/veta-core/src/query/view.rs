@@ -100,6 +100,7 @@ impl View {
     pub fn new(name: impl Into<String>, types: impl Into<Vec<ItemType>>) -> View {
         let types = types.into();
         let columns = match types[..] {
+            [ItemType::Document] => vec![id::AUTHOR, id::YEAR, id::PAGES],
             [ItemType::Book] => vec![id::AUTHOR, id::YEAR, id::PUBLISHER],
             [ItemType::Episode] => vec![id::SERIES, id::SEASON, id::EPISODE],
             [ItemType::Show] => vec![id::YEAR, id::PARTS, id::PARTS_FINISHED],

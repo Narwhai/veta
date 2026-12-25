@@ -8,7 +8,7 @@ until Veta has a reader for that type that people would choose anyway.
 
 ## Items and files
 
-An **item** is a book, a movie, a show, an episode, a comic or a volume of one. A **file** is one copy
+An **item** is a book, a document, a movie, a show, an episode, a comic or a volume of one. A **file** is one copy
 of it. Peri names an album by its tags,
 which works because music is tagged well. Here most PDFs have no title, and one book often exists as
 several files that differ, so an item has a permanent id of its own (a UUID, so libraries can be
@@ -40,6 +40,19 @@ next is the first unfinished part after the last finished one.
 Comics are CBZ files, with the first page as the cover. Volumes, issues and chapters are all called
 volumes here; chapters are numbered apart, and come after volumes. A comic without a number is one
 whole item with its file. CBR isn't read yet; libarchive could.
+
+## PDFs
+
+`extract/pdf.rs` reads them with hayro, which is pure Rust, under a permissive licence, and draws
+pages too, so a reader can be built on it. On 276 PDFs in December 2026 it failed on one, which was
+empty, and opening, reading ten pages and drawing the cover took about 15 ms. It gets files nobody
+checked, so it runs on a thread that may panic or take too long.
+
+A PDF with an ISBN or 60 pages is a book, and anything else a document. A book in EPUB and PDF is one
+item. What a PDF says about itself is often left over from the program or the person that made it, so
+only what reads like a title or a full name is taken, and its file's name fills the gaps. The ISBN and
+the year come from the copyright page. A year without an ISBN beside it isn't trusted: it can be a
+picture's.
 
 ## Where a value comes from
 
@@ -157,9 +170,9 @@ It holds a `Library` and draws from it. Scans and pictures run on threads that h
 window takes when it's woken, so nothing waits for a disk. A view being changed is shown at once and
 saved half a second after the last change.
 
-Books show their cover and matched films their poster. Other videos show a frame from a fifth of the
-way in. A view has wide cards when it has no books and most of it has no poster, and otherwise
-everything is cropped to a book's shape.
+Books show their cover, whole, standing on one line whatever their shape, and matched films their
+poster. Other videos show a frame from a fifth of the way in. A view has wide cards when it has no
+books and most of it has no poster, and otherwise everything else is cropped to a book's shape.
 
 ## Not built yet
 
@@ -167,8 +180,9 @@ In the order planned:
 
 1. Editing several items at once, renaming a value everywhere (the core does it already), changing
    a property's kind, and merging two items by hand.
-2. PDFs, audiobooks, albums (opened in Peri) and games.
-3. Calibre import. Matching books with Open Library (3 requests a second when the app says who it is).
+2. Matching books with Open Library, by ISBN where there is one (3 requests a second when the app
+   says who it is).
+3. Audiobooks, albums (opened in Peri) and games. Calibre import.
 4. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
 5. The EPUB reader, below. Then comics, PDF and video.

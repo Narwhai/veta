@@ -215,6 +215,7 @@ fn totals(items: &[Item]) -> Vec<(&'static str, String)> {
         ("Videos", of(ItemType::Video)),
         ("Books", of(ItemType::Book)),
         ("Comics", of(ItemType::Comic)),
+        ("Documents", of(ItemType::Document)),
         ("Hours to watch", (seconds / 3600.0).round() as usize),
         ("Directors", counted(items, id::DIRECTOR).len()),
         ("Authors", counted(items, id::AUTHOR).len()),

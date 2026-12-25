@@ -14,6 +14,8 @@ use crate::value::Kind;
 #[serde(rename_all = "snake_case")]
 pub enum ItemType {
     Book,
+    /// Anything else to read: a paper, an article, a manual.
+    Document,
     Movie,
     /// A series of episodes.
     Show,
@@ -28,8 +30,9 @@ pub enum ItemType {
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 7] = [
+    pub const ALL: [ItemType; 8] = [
         ItemType::Book,
+        ItemType::Document,
         ItemType::Movie,
         ItemType::Show,
         ItemType::Episode,
@@ -41,6 +44,7 @@ impl ItemType {
     pub fn label(self) -> &'static str {
         match self {
             ItemType::Book => "Book",
+            ItemType::Document => "Document",
             ItemType::Movie => "Movie",
             ItemType::Show => "Show",
             ItemType::Episode => "Episode",
@@ -54,6 +58,7 @@ impl ItemType {
     pub fn code(self) -> &'static str {
         match self {
             ItemType::Book => "book",
+            ItemType::Document => "document",
             ItemType::Movie => "movie",
             ItemType::Show => "show",
             ItemType::Episode => "episode",
@@ -78,7 +83,7 @@ impl ItemType {
 
     /// Whether it's read rather than watched.
     pub fn is_read(self) -> bool {
-        matches!(self, ItemType::Book | ItemType::Comic | ItemType::Volume)
+        matches!(self, ItemType::Book | ItemType::Document | ItemType::Comic | ItemType::Volume)
     }
 }
 
@@ -204,12 +209,12 @@ pub mod id {
 }
 
 fn builtins() -> Vec<Property> {
-    use ItemType::{Book, Comic, Episode, Movie, Show, Video, Volume};
+    use ItemType::{Book, Comic, Document, Episode, Movie, Show, Video, Volume};
     use Kind::{Date, Duration, List, Notes, Number, Size, Text};
     use Origin::{Builtin, Computed};
     const SCREEN: &[ItemType] = &[Movie, Show, Episode, Video];
     const FILM: &[ItemType] = &[Movie, Show, Episode];
-    const PAPER: &[ItemType] = &[Book, Comic, Volume];
+    const PAPER: &[ItemType] = &[Book, Document, Comic, Volume];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
     let table: [(&str, &str, Kind, Origin, &[ItemType]); 49] = [
@@ -251,7 +256,7 @@ fn builtins() -> Vec<Property> {
         (id::TYPE, "Type", Text, Computed, &[]),
         (id::PARTS, "Parts", Number, Computed, &[Show, Comic]),
         (id::PARTS_FINISHED, "Parts finished", Number, Computed, &[Show, Comic]),
-        (id::PAGES, "Pages", Number, Computed, &[Comic, Volume]),
+        (id::PAGES, "Pages", Number, Computed, PAPER),
         (id::DURATION, "Duration", Duration, Computed, SCREEN),
         (id::RESOLUTION, "Resolution", Text, Computed, SCREEN),
         (id::VIDEO_CODEC, "Video codec", Text, Computed, SCREEN),

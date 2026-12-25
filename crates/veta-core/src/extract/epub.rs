@@ -6,7 +6,7 @@ use std::path::Path;
 use rbook::Epub;
 use rbook::epub::metadata::EpubMetadata;
 
-use super::{Failure, language, push};
+use super::{Failure, isbn, language, push};
 use crate::item::Metadata;
 use crate::property::id;
 use crate::value::PartialDate;
@@ -75,33 +75,6 @@ fn series(book: &EpubMetadata<'_>) -> Option<(String, Option<String>)> {
     })?;
     let position = collection.refinements().by_property("group-position").next().and_then(|p| number(p.value()));
     Some((collection.value().to_owned(), position))
-}
-
-/// The ISBN-13 in an identifier ("urn:isbn:…", "978-…", Verso's "a978…"), checked by its last digit. An ISBN-10 is
-/// turned into the ISBN-13 for the same book.
-fn isbn(identifier: &str) -> Option<String> {
-    let lower = identifier.to_lowercase();
-    let value =
-        lower.rsplit(':').next()?.trim_start_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).trim_end();
-    if value.chars().any(|c| !(c.is_ascii_digit() || matches!(c, '-' | ' ' | 'x'))) {
-        return None;
-    }
-    let digits: Vec<u32> = value.chars().filter_map(|c| if c == 'x' { Some(10) } else { c.to_digit(10) }).collect();
-    let check = |twelve: &[u32]| {
-        (10 - twelve.iter().enumerate().map(|(i, d)| if i % 2 == 0 { *d } else { d * 3 }).sum::<u32>() % 10) % 10
-    };
-    let thirteen = match digits.len() {
-        13 if digits[..2] == [9, 7] && digits[12] == check(&digits[..12]) => digits,
-        10 if digits.iter().enumerate().map(|(i, d)| d * (10 - i as u32)).sum::<u32>() % 11 == 0 => {
-            let mut twelve = vec![9, 7, 8];
-            twelve.extend(&digits[..9]);
-            twelve.push(check(&twelve));
-            twelve
-        }
-        _ => return None,
-    };
-    // An x is only a check digit in an ISBN-10, which the sums above don't all rule out.
-    thirteen.iter().map(|&d| char::from_digit(d, 10)).collect()
 }
 
 /// A description's text without its HTML. Blocks end their line.

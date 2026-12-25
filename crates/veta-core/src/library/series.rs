@@ -74,11 +74,11 @@ impl Library {
         Ok(kinds.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Makes a view for shows and one for comics when they're the first, given what there was
-    /// before. Someone who deletes it isn't given another.
+    /// Makes a view for shows, one for comics and one for documents when they're the first, given
+    /// what there was before. Someone who deletes it isn't given another.
     pub(super) fn welcome_kinds(&mut self, before: &HashSet<String>) -> Result<()> {
         let now = self.kinds()?;
-        for kind in [ItemType::Show, ItemType::Comic] {
+        for kind in [ItemType::Show, ItemType::Comic, ItemType::Document] {
             let is_new = now.contains(kind.code()) && !before.contains(kind.code());
             if is_new && !self.views.iter().any(|v| v.types.contains(&kind)) {
                 self.save_view(View::new(format!("{}s", kind.label()), [kind]))?;

@@ -19,6 +19,7 @@ const QUALITY: u8 = 85;
 pub fn read(path: &Path, format: Format) -> Result<Option<Vec<u8>>, Failure> {
     match format {
         Format::Epub => cover(path),
+        Format::Pdf => Ok(super::pdf::cover(path, FIT)?.and_then(|page| encode(page.into()))),
         Format::Comic => Ok(super::comic::cover(path)?.and_then(|page| shrink(&page))),
         Format::Video => still(path),
     }
@@ -43,7 +44,11 @@ fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
     let image = image::load_from_memory(bytes).ok()?;
     let fits = image.width() <= FIT.0 && image.height() <= FIT.1;
     let image = if fits { image } else { image.resize(FIT.0, FIT.1, image::imageops::FilterType::Triangle) };
-    // JPEG has no transparency; paper is white.
+    encode(image)
+}
+
+/// A JPEG of a picture. JPEG has no transparency; paper is white.
+fn encode(image: image::DynamicImage) -> Option<Vec<u8>> {
     let mut page = image::RgbaImage::from_pixel(image.width(), image.height(), image::Rgba([255; 4]));
     image::imageops::overlay(&mut page, &image.into_rgba8(), 0, 0);
     let mut out = Vec::new();

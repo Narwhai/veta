@@ -142,6 +142,7 @@ pub fn row_key(s: &App, row: Row) -> String {
 fn type_icon(t: ItemType) -> &'static Icon {
     match t {
         ItemType::Book => &icons::BOOK,
+        ItemType::Document => &icons::DOCUMENT,
         ItemType::Movie => &icons::MOVIE,
         ItemType::Show | ItemType::Episode => &icons::EPISODE,
         ItemType::Comic | ItemType::Volume => &icons::COMIC,
@@ -154,6 +155,7 @@ fn byline(s: &App, item: &Item) -> String {
     let shown = |id: &str, kind: Kind| Some(kind.display(item.value(id))).filter(|s| !s.is_empty());
     let parts = match item.item_type {
         ItemType::Book => vec![shown(id::AUTHOR, Kind::List)],
+        ItemType::Document => vec![shown(id::AUTHOR, Kind::List), shown(id::YEAR, Kind::Number)],
         ItemType::Movie => vec![shown(id::YEAR, Kind::Number), shown(id::DIRECTOR, Kind::List)],
         ItemType::Show => vec![shown(id::YEAR, Kind::Number), parts_of(s, item)],
         ItemType::Comic => vec![shown(id::AUTHOR, Kind::List), parts_of(s, item)],
@@ -200,9 +202,19 @@ fn large_picture(s: &App, item: &Item) -> Option<Image> {
     s.art.as_ref()?.first(&subjects).filter(|i| i.error().is_none())
 }
 
-/// An item's picture cropped to a box `ratio` times as wide as it's high, or its type's icon while
+/// An item's picture in a box `ratio` times as wide as it's high, or its type's icon while
 /// it loads or when there is none. The caller sizes it.
 fn artwork(s: &App, image: Option<Image>, item: &Item, ratio: f32, p: &Palette) -> El {
+    // Books come in every shape, with the title across all of it: those are shown whole, standing
+    // on the same line. A little is still cropped, so most are the same size.
+    let size = image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0);
+    let own = size.map(|(w, h)| w as f32 / h as f32).filter(|own| (own / ratio - 1.0).abs() > 0.08);
+    if let (Some(image), Some(own)) = (&image, own.filter(|_| item.item_type.is_read())) {
+        let whole = el().key("whole").aspect_ratio(own).radius(4.0).pixels_fit(image.pixels(), SurfaceFit::Fill);
+        let whole = if own > ratio { whole.w_full() } else { whole.h_full() };
+        let faded = if s.library.is_available(item) { 1.0 } else { 0.4 };
+        return col().aspect_ratio(ratio).radius(4.0).justify_end().items_center().opacity(faded).child(whole);
+    }
     let base = el().aspect_ratio(ratio).radius(4.0).fill(p.ui.alpha(0.45));
     let base = if s.library.is_available(item) { base } else { base.opacity(0.4) };
     match image {

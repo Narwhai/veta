@@ -99,10 +99,11 @@ impl App {
         if item.is_series() {
             return Vec::new();
         }
-        let is_comic = item.value(id::FORMAT).texts().iter().any(|f| f == "CBZ");
+        let has = |format: &str| item.value(id::FORMAT).texts().iter().any(|f| f == format);
         match item.item_type {
-            _ if is_comic => vec![ItemType::Comic, ItemType::Volume, ItemType::Book],
-            ItemType::Book | ItemType::Comic | ItemType::Volume => vec![ItemType::Book],
+            _ if has("CBZ") => vec![ItemType::Comic, ItemType::Volume, ItemType::Book],
+            _ if has("PDF") => vec![ItemType::Book, ItemType::Document, ItemType::Comic, ItemType::Volume],
+            t if t.is_read() => vec![ItemType::Book, ItemType::Document],
             _ => vec![ItemType::Movie, ItemType::Episode, ItemType::Video],
         }
     }
