@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::extract::audio;
-use crate::online::{Film, Match, Titles, Work, books};
+use crate::online::{Film, Match, Service, Titles, Work, books};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
 use crate::value::{Kind, PartialDate, Value, natural, text_key};
@@ -55,6 +55,21 @@ pub struct File {
     /// When a scan first didn't find it, in seconds since the Unix epoch. A file in a folder
     /// that can't be reached isn't missing.
     pub missing_since: Option<i64>,
+}
+
+/// Someone things in the library name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Person {
+    /// What they did for what, by the property that names them, as [`crate::PARTS`] has them.
+    pub works: Vec<(&'static str, ItemId)>,
+    /// Who knows them, and by which number.
+    pub numbers: Vec<(Service, u64)>,
+    /// For [`crate::online::Online::picture`].
+    pub portrait: Option<String>,
+    /// A web page about them.
+    pub page: Option<String>,
+    /// Names that were joined to theirs, each with the key that takes it away again.
+    pub joined: Vec<(String, String)>,
 }
 
 /// A song of an album, or a part of an audiobook.
@@ -116,6 +131,8 @@ pub struct Item {
     pub still: Option<String>,
     /// Which film or show it is.
     pub matched: Match,
+    /// What there is to a person beside their properties.
+    pub person: Option<Arc<Person>>,
     /// Properties edited on this item, in the order they were first set. An edit with no value
     /// hides what the file says.
     pub edited: Vec<PropertyId>,
@@ -277,6 +294,7 @@ impl Item {
             opened: parts.opened,
             files,
             matched: parts.matched,
+            person: None,
             parent: parts.parent,
             children: Vec::new(),
             series_name,
@@ -417,6 +435,11 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
             out.insert(id.into(), stored);
         }
     };
+    set(id::TYPE, vec![parts.item_type.label().into()]);
+    set(id::ADDED, vec![PartialDate::local(parts.added).to_string()]);
+    if parts.item_type == ItemType::Person {
+        return out;
+    }
     let mut formats: Vec<String> =
         files.iter().filter_map(|f| f.path.extension()?.to_str()).map(str::to_uppercase).collect();
     // A game that's a folder is known by one file in it.
@@ -424,8 +447,6 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     formats.sort();
     formats.dedup();
     let folder = files.first().and_then(|f| f.path.parent()?.to_str());
-    set(id::TYPE, vec![parts.item_type.label().into()]);
-    set(id::ADDED, vec![PartialDate::local(parts.added).to_string()]);
     set(id::OPENED, parts.opened.map(|at| PartialDate::local(at).to_string()).into_iter().collect());
     set(id::FORMAT, formats);
     set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());

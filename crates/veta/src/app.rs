@@ -6,6 +6,7 @@ pub mod home;
 mod keys;
 mod managing;
 mod merging;
+mod people;
 mod picking;
 pub mod series;
 
@@ -120,6 +121,11 @@ pub enum Menu {
     Column(PropertyId),
     /// A group of the view, by index into its sections.
     Section(usize),
+    /// Something on the page of someone it names.
+    Work {
+        person: ItemId,
+        item: ItemId,
+    },
     /// A value of a property that holds names.
     Value(PropertyId, String),
 }
@@ -216,6 +222,8 @@ pub struct App {
     toggled_seasons: Vec<(ItemId, usize)>,
     pub search: TextEdit,
     pub merger: Option<Merger>,
+    /// What's being asked about whoever's page is open.
+    asked_about: Option<Receiver<people::Said>>,
     /// What the active view lists, and how many items each view has without a search.
     pub shown: Evaluated,
     pub counts: Vec<usize>,
@@ -290,6 +298,7 @@ impl App {
             toggled_seasons: Vec::new(),
             search: TextEdit::new(""),
             merger: None,
+            asked_about: None,
             shown: Evaluated::default(),
             counts: Vec::new(),
             rows: Vec::new(),
@@ -615,6 +624,7 @@ impl App {
 
     /// After anything in the library changed.
     pub fn library_changed(&mut self) {
+        self.welcome_people();
         self.counts = vec![0; self.views.len()];
         (0..self.views.len()).for_each(|i| self.count(i));
         let library = &self.library;
@@ -636,16 +646,18 @@ impl App {
     }
 
     fn count(&mut self, view: usize) {
-        self.counts[view] = evaluate(&self.views[view], self.library.catalog(), self.library.items(), "").order.len();
+        self.counts[view] = evaluate(&self.views[view], self.library.catalog(), self.library.all(), "").order.len();
     }
 
     /// Works out what the active view lists again.
     pub fn refresh(&mut self) {
-        self.shown = evaluate(self.view(), self.library.catalog(), self.library.items(), &self.search.text);
+        self.shown = evaluate(self.view(), self.library.catalog(), self.library.all(), &self.search.text);
         let types = &self.view().types;
         self.shape = match types.is_empty() {
-            // A game shows its icon.
-            false if types.iter().all(|t| t.is_heard() || *t == ItemType::Game) => Shape::Square,
+            // A game shows its icon, and a person their face.
+            false if types.iter().all(|t| t.is_heard() || matches!(t, ItemType::Game | ItemType::Person)) => {
+                Shape::Square
+            }
             false if types.iter().all(|t| t.is_watched()) && !self.has_posters() => Shape::Wide,
             _ => Shape::Portrait,
         };
@@ -794,6 +806,7 @@ impl App {
         self.selected = Some(id);
         self.go_to(Page::Item(id));
         self.update_next();
+        self.ask_about(id);
     }
 
     pub fn show_settings(&mut self) {
@@ -993,6 +1006,7 @@ pub fn selected_text(text: &str) -> TextEdit {
 pub fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.drain_scan();
     changed |= s.drain_films(tx);
+    changed |= s.drain_people();
     changed |= s.art.as_ref().is_some_and(Art::drain);
     match s.unsaved_since.map(|at| SAVE_AFTER.saturating_sub(at.elapsed())) {
         Some(Duration::ZERO) => s.save_views(),

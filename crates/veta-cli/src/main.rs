@@ -120,7 +120,7 @@ fn run(library: &mut Library, command: Command, out: &mut impl Write) -> Result<
         }
         Command::Show { search } => {
             let words: Vec<String> = search.iter().map(|w| w.to_lowercase()).collect();
-            for item in library.items().iter().filter(|i| i.matches(library.catalog(), &[], &words)) {
+            for item in library.all().iter().filter(|i| i.matches(library.catalog(), &[], &words)) {
                 show(library, item, out)?;
             }
             Ok(())
@@ -246,7 +246,7 @@ fn look_up(library: &mut Library, key: Option<&str>, again: bool, out: &mut impl
 fn list(library: &Library, view: &View, search: &str, out: &mut impl Write) -> Result<()> {
     let catalog = library.catalog();
     let row = |out: &mut dyn Write, i: usize| -> Result<()> {
-        let item = &library.items()[i];
+        let item = &library.all()[i];
         let cells: Vec<String> = view
             .columns
             .iter()
@@ -256,7 +256,7 @@ fn list(library: &Library, view: &View, search: &str, out: &mut impl Write) -> R
         let gone = if library.is_available(item) { "" } else { "  (missing)" };
         Ok(writeln!(out, "{}  ·  {}{gone}", item.title(), cells.join("  ·  "))?)
     };
-    let result = evaluate(view, catalog, library.items(), search);
+    let result = evaluate(view, catalog, library.all(), search);
     for section in &result.sections {
         writeln!(out, "\n{} ({})", section.title, section.items.len())?;
         section.items.iter().try_for_each(|&i| row(out, i))?;

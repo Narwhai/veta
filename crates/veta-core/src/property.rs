@@ -35,10 +35,12 @@ pub enum ItemType {
     Audio,
     /// A console game.
     Game,
+    /// Someone the others name, or a group of them. They have no files.
+    Person,
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 12] = [
+    pub const ALL: [ItemType; 13] = [
         ItemType::Book,
         ItemType::Document,
         ItemType::Movie,
@@ -51,6 +53,7 @@ impl ItemType {
         ItemType::Audiobook,
         ItemType::Audio,
         ItemType::Game,
+        ItemType::Person,
     ];
 
     pub fn label(self) -> &'static str {
@@ -67,6 +70,26 @@ impl ItemType {
             ItemType::Audiobook => "Audiobook",
             ItemType::Audio => "Audio",
             ItemType::Game => "Game",
+            ItemType::Person => "Person",
+        }
+    }
+
+    /// Several of them.
+    pub fn plural(self) -> &'static str {
+        match self {
+            ItemType::Book => "Books",
+            ItemType::Document => "Documents",
+            ItemType::Movie => "Movies",
+            ItemType::Show => "Shows",
+            ItemType::Episode => "Episodes",
+            ItemType::Comic => "Comics",
+            ItemType::Volume => "Volumes",
+            ItemType::Video => "Videos",
+            ItemType::Album => "Albums",
+            ItemType::Audiobook => "Audiobooks",
+            ItemType::Audio => "Audio",
+            ItemType::Game => "Games",
+            ItemType::Person => "People",
         }
     }
 
@@ -85,6 +108,7 @@ impl ItemType {
             ItemType::Audiobook => "audiobook",
             ItemType::Audio => "audio",
             ItemType::Game => "game",
+            ItemType::Person => "person",
         }
     }
 
@@ -186,7 +210,8 @@ impl Property {
 
     /// Whether it's about one thing alone, so no two share a value: a title, an ISBN.
     pub fn is_own(&self) -> bool {
-        const OWN: [&str; 12] = [
+        const OWN: [&str; 13] = [
+            id::ALSO_KNOWN_AS,
             id::SERIAL,
             id::VERSION,
             id::TITLE,
@@ -209,6 +234,11 @@ impl Property {
     }
 
     pub fn applies_to(&self, t: ItemType) -> bool {
+        // What's for everything is mostly for things.
+        const OF_PEOPLE: [&str; 5] = [id::TITLE, id::RATING, id::DESCRIPTION, id::TYPE, id::ADDED];
+        if t == ItemType::Person && self.types.is_empty() && self.origin != Origin::Custom {
+            return OF_PEOPLE.contains(&self.id.as_str());
+        }
         self.types.is_empty() || self.types.contains(&t)
     }
 }
@@ -270,6 +300,16 @@ pub mod id {
     /// The code its maker gave it: BPEE, ULUS10308.
     pub const SERIAL: &str = "serial";
     pub const VERSION: &str = "version";
+    /// What someone did: director, author, artist.
+    pub const ROLE: &str = "role";
+    /// How many things in the library name them.
+    pub const WORKS: &str = "works";
+    /// The types of those things.
+    pub const APPEARS_IN: &str = "appears_in";
+    pub const ALSO_KNOWN_AS: &str = "also_known_as";
+    pub const BORN: &str = "born";
+    pub const DIED: &str = "died";
+    pub const BIRTHPLACE: &str = "birthplace";
     /// How many episodes or volumes a series has here.
     pub const PARTS: &str = "parts";
     pub const PARTS_FINISHED: &str = "parts_finished";
@@ -286,7 +326,7 @@ pub mod id {
 }
 
 fn builtins() -> Vec<Property> {
-    use ItemType::{Album, Audio, Audiobook, Book, Comic, Document, Episode, Game, Movie, Show, Video, Volume};
+    use ItemType::{Album, Audio, Audiobook, Book, Comic, Document, Episode, Game, Movie, Person, Show, Video, Volume};
     use Kind::{Date, Duration, List, Notes, Number, Size, Text};
     use Origin::{Builtin, Computed};
     const SCREEN: &[ItemType] = &[Movie, Show, Episode, Video];
@@ -298,7 +338,7 @@ fn builtins() -> Vec<Property> {
     const TIMED: &[ItemType] = &[Movie, Show, Episode, Video, Album, Audiobook, Audio];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 62] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 69] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
         (id::ENGLISH_TITLE, "English title", Text, Builtin, FILM),
         (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Book, Audiobook, Movie, Show, Episode, Comic]),
@@ -330,7 +370,14 @@ fn builtins() -> Vec<Property> {
         (id::RELEASE_TYPE, "Release type", List, Builtin, &[Album]),
         (id::GENRE, "Genre", List, Builtin, &[]),
         (id::SUBJECT, "Subject", List, Builtin, &[Book, Document, Audiobook]),
-        (id::COUNTRY, "Country", List, Builtin, &[Movie, Show, Episode, Comic]),
+        (id::COUNTRY, "Country", List, Builtin, &[Movie, Show, Episode, Comic, Person]),
+        (id::BORN, "Born", Date, Builtin, &[Person]),
+        (id::DIED, "Died", Date, Builtin, &[Person]),
+        (id::BIRTHPLACE, "Place of birth", Text, Builtin, &[Person]),
+        (id::ALSO_KNOWN_AS, "Also known as", List, Builtin, &[Person]),
+        (id::ROLE, "Role", List, Computed, &[Person]),
+        (id::WORKS, "Works", Number, Computed, &[Person]),
+        (id::APPEARS_IN, "Appears in", List, Computed, &[Person]),
         (id::LANGUAGE, "Language", List, Builtin, &[]),
         (id::STUDIO, "Studio", List, Builtin, FILM),
         (id::AUDIO_LANGUAGE, "Audio language", List, Builtin, SCREEN),

@@ -367,7 +367,7 @@ fn groups_fold_and_their_items_are_counted_once() {
 }
 
 fn film(id: u64, title: &str, year: u32, director: &str) -> Film {
-    let credit = Credit { person: id, name: director.into(), role: Role::Director, character: None };
+    let credit = Credit { person: id, name: director.into(), role: Role::Director, character: None, picture: None };
     Film {
         id,
         title: title.into(),
@@ -478,7 +478,7 @@ fn a_matched_comic_says_how_much_of_it_is_here() {
     let due = w.app().library.due().unwrap();
     let monster = due.into_iter().find(|l| l.title == "Monster").unwrap();
     assert_eq!((monster.kind, monster.last_volume), (ItemType::Comic, Some(3)));
-    let author = Credit { person: 1, name: "Naoki Urasawa".into(), role: Role::Author, character: None };
+    let author = Credit { person: 1, name: "Naoki Urasawa".into(), role: Role::Author, character: None, picture: None };
     let page = Some("https://www.mangaupdates.com/series/x7a8kfp/monster".to_owned());
     let found =
         Film { work: Work::Comic, page, volumes: Some(18), credits: vec![author], ..film(7, "Monsutaa", 1994, "") };
@@ -488,7 +488,7 @@ fn a_matched_comic_says_how_much_of_it_is_here() {
     });
     w.open_item("Monster");
     assert_eq!(w.item("Monster").value("author").texts(), ["Naoki Urasawa"]);
-    let byline = w.rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("item-byline")));
+    let byline = w.rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("by-more-0")));
     let said = byline.map(|e| format!("{e:?}")).unwrap_or_default();
     assert!(said.contains("3 of 18 volumes"), "{said}");
     w.click("film-page");
@@ -627,12 +627,14 @@ fn homes_lists_lead_to_everything_they_count() {
     w.click("home-tab");
     assert!(w.has("total-Movies") && w.has("total-Books") && !w.has("total-Shows"));
     w.click("top-directors-0");
-    assert_eq!(w.app().page, Page::Shelf(Shelf::Value("director".into(), "Ridley Scott".into())));
+    // A director's list is their page.
     let alien = w.item("Alien").id;
-    assert!(w.has(&format!("shelf-{alien}")) && !w.has(&format!("shelf-{}", w.item("Dune").id)));
-    w.click(&format!("shelf-{alien}"));
+    let scott = w.app().library.person(alien, "Ridley Scott").unwrap().id;
+    assert_eq!(w.app().page, Page::Item(scott));
+    assert!(w.has(&format!("work-{alien}")) && !w.has(&format!("work-{}", w.item("Dune").id)));
+    w.click(&format!("work-{alien}"));
     w.click("back");
-    assert!(w.has("shelf-title"));
+    assert_eq!(w.app().page, Page::Item(scott));
     w.click("back");
     w.click("top-decades-1");
     assert_eq!(w.app().page, Page::Shelf(Shelf::Decade(1970)));
@@ -964,4 +966,84 @@ fn an_album_is_one_card_with_its_songs_on_its_page() {
     // It can be a book after all.
     w.choose("item-type", "Audiobook");
     assert_eq!(w.item("Hiding Places").value(id::AUTHOR).texts(), ["billy woods"]);
+}
+
+#[test]
+fn people_have_pages_and_names_lead_to_them() {
+    let mut w = Window::over(&[
+        "Alien (Ridley Scott, 1979).mkv",
+        "Blade Runner (Ridley Scott, 1982).mkv",
+        "Heat (Michael Mann, 1995).mkv",
+        "Thief (M. Mann, 1981).mkv",
+    ]);
+    let director = |w: &Window, title: &str| {
+        let item = w.item(title);
+        w.app().library.person(item.id, &item.value(id::DIRECTOR).texts()[0]).unwrap().clone()
+    };
+    // Nobody is among the things, and the byline and the value both lead to them.
+    assert_eq!(w.titles().len(), 4);
+    w.open_item("Alien");
+    w.click("by-0");
+    let scott = director(&w, "Alien").id;
+    assert_eq!(w.app().page, Page::Item(scott));
+    let blade = w.item("Blade Runner").id;
+    assert!(w.has("works-Directed") && w.has(&format!("work-{blade}")) && !w.has("item-open"));
+    w.click("value-rating");
+    w.type_text("9");
+    w.key(Key::Enter);
+    assert_eq!(director(&w, "Alien").value(id::RATING), &Value::Number(9.0));
+
+    // One of them turns out to be by a namesake.
+    w.right_click(&format!("work-{blade}"));
+    w.choose_from_menu("Not this Ridley Scott");
+    assert!(!w.has(&format!("work-{blade}")) && director(&w, "Blade Runner").id != scott);
+    w.click("notice-undo");
+    assert_eq!(director(&w, "Blade Runner").id, scott);
+
+    // Two names are one person's.
+    let mann = director(&w, "Heat").id;
+    w.rt.update(|s, _| s.show_item(mann));
+    w.settle();
+    w.click("item-merge");
+    w.type_text("mann");
+    let other = director(&w, "Thief").id;
+    w.click(&format!("merge-{other}"));
+    assert_eq!(director(&w, "Thief").id, mann);
+    assert!(w.has("joined"));
+    w.click("separate-0");
+    assert_eq!(director(&w, "Thief").id, other);
+
+    // They're listed where they're asked for.
+    w.rt.update(|s, tx| {
+        s.show_tab(Tab::Library, tx);
+        s.edit_view(|v| v.types = vec![ItemType::Person]);
+    });
+    w.settle();
+    let shown: Vec<&str> = w.app().shown.order.iter().map(|&i| w.app().library.all()[i].title()).collect();
+    assert_eq!(shown, ["M. Mann", "Michael Mann", "Ridley Scott"]);
+    w.click(&format!("card-{scott}"));
+    assert_eq!(w.app().page, Page::Item(scott));
+}
+
+#[test]
+fn a_view_of_everyone_is_made_once() {
+    let mut library = Library::in_memory().unwrap();
+    let dir = std::env::temp_dir().join(format!("veta-people-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Alien (Ridley Scott, 1979).mkv"), "a").unwrap();
+    library.add_root(&dir).unwrap();
+    let found = veta_core::scan::scan(&library.known().unwrap(), |_, _, _| true).unwrap();
+    library.apply(found).unwrap();
+    let mut prefs = Prefs::memory();
+    prefs.people = false;
+    let mut app = App::new(library, Vec::new(), prefs);
+    let names = |app: &App| app.views.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+    assert_eq!((names(&app).last().unwrap().as_str(), app.counts.last()), ("People", Some(&1)));
+    // It stays away once it's deleted.
+    let id = app.views.last().unwrap().id;
+    app.library.delete_view(id).unwrap();
+    app.views.pop();
+    app.library_changed();
+    assert!(!names(&app).contains(&"People".to_owned()));
+    std::fs::remove_dir_all(dir).unwrap();
 }

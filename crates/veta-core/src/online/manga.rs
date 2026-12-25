@@ -132,7 +132,7 @@ fn series(json: &Json) -> Option<(Film, Vec<String>)> {
     let credit = |a: &Json| {
         let role = if a["type"] == "Artist" { Role::Artist } else { Role::Author };
         let name = person(&text(&a["name"])?, given_first);
-        Some(Credit { person: a["author_id"].as_u64().unwrap_or(0), name, role, character: None })
+        Some(Credit { person: a["author_id"].as_u64().unwrap_or(0), name, role, character: None, picture: None })
     };
     let original = |p: &&Json| p["type"] == "Original";
     let publishers = json["publishers"].as_array().into_iter().flatten().filter(original);

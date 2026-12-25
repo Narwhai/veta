@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Library, Result, code, write_edit, write_view};
 use crate::item::{Item, ItemId};
@@ -44,6 +44,17 @@ pub struct KindPlan {
     pub changed: Vec<(String, Vec<String>)>,
     /// Values that aren't any of the new kind. They're hidden, and there again if it's changed back.
     pub hidden: Vec<String>,
+}
+
+impl Before {
+    /// Notes an item's edit before it's written over.
+    pub(super) fn note(&mut self, tx: &Transaction, item: ItemId, property: &PropertyId) -> Result<()> {
+        let old = "SELECT stored FROM edits WHERE item = ? AND property = ?";
+        let edit = params![item.to_string(), property.as_str()];
+        let stored = tx.query_row(old, edit, |r| r.get(0)).optional()?;
+        self.edits.push((item.to_string(), property.clone(), stored));
+        Ok(())
+    }
 }
 
 impl Library {
@@ -141,8 +152,7 @@ impl Library {
         let tx = self.db.transaction()?;
         for (item, stored) in changes {
             let edit = params![item.to_string(), property.as_str()];
-            let old = "SELECT stored FROM edits WHERE item = ? AND property = ?";
-            before.edits.push((item.to_string(), property.clone(), tx.query_row(old, edit, |r| r.get(0)).optional()?));
+            before.note(&tx, *item, property)?;
             match stored {
                 Some(stored) => write_edit(&tx, *item, property, stored)?,
                 None => _ = tx.execute("DELETE FROM edits WHERE item = ? AND property = ?", edit)?,

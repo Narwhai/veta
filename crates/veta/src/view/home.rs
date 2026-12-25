@@ -176,7 +176,10 @@ fn list(top: &Top, p: &Palette) -> El {
             .role("link")
             .focusable(true)
             .label(format!("{title}, {count}"))
-            .on_press(move |s: &mut App| s.show_shelf(shelf.clone()))
+            .on_press(move |s: &mut App| match &shelf {
+                Shelf::Value(property, name) if people::names_people(property) => s.show_anyone(name),
+                shelf => s.show_shelf(shelf.clone()),
+            })
             .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(part))
             .child(text(title).font(BODY).color(p.tx).grow(1.0).shrink().truncate())
             .child(text(count.to_string()).font(NUM).color(p.tx3))

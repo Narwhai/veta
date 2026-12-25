@@ -396,7 +396,7 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
         .pt(4.0)
         .child(el().size(92.0, 12.0).center().child(icon(&icons::TMDB_LOGO, 92.0)))
         .child(text(online::NOTICE).font(SMALL).color(p.tx3).wrap().shrink());
-    let about = "Veta can look your films and shows up on TMDB for posters, directors, casts and more. That sends TMDB their titles, directors, years and IMDb IDs, and nothing else. What you typed yourself always stays.";
+    let about = "Veta can look your films and shows up on TMDB for posters, directors, casts and more. That sends TMDB their titles, directors, years and IMDb IDs, which people you open the pages of, and nothing else. What you typed yourself always stays.";
     let label = |t: Titles| match t {
         Titles::English => "English",
         Titles::Latin => "Original, if in Latin letters",
@@ -435,7 +435,7 @@ pub fn service_settings(s: &App, service: Service, p: &Palette) -> El {
         Service::OpenLibrary => (
             "settings-books",
             "Book details",
-            "Veta can look your books up on Open Library for genres, subjects, descriptions, covers and when they first came out. That sends Open Library their ISBNs, titles and authors, and nothing else. What a book's own file says about it stays.",
+            "Veta can look your books up on Open Library for genres, subjects, descriptions, covers and when they first came out. That sends Open Library their ISBNs, titles and authors, which authors you open the pages of, and nothing else. What a book's own file says about it stays.",
             "Details of books come from Open Library, a project of the Internet Archive:",
             "openlibrary.org",
         ),

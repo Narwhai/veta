@@ -37,6 +37,13 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                 .item(item("Leave this one out", move |s, _| s.toggle_pick(id)))
                 .item(item("Pick none", |s, _| s.stop_picking()))
         }
+        Menu::Item(id) if s.library.item(id).is_some_and(|i| i.person.is_some()) => {
+            let Some(found) = s.library.item(id) else { return };
+            built
+                .group_label(found.title().to_owned())
+                .item(item("Open their page", move |s, _| s.show_item(id)))
+                .item(item("Pick", move |s, _| s.toggle_pick(id)).disabled(s.picked.contains(&id)))
+        }
         Menu::Item(id) => {
             let Some(found) = s.library.item(id) else { return };
             let gone = !s.library.is_available(found);
@@ -115,6 +122,15 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                 }
                 None => built,
             }
+        }
+        Menu::Work { person, item: id } => {
+            let (Some(found), Some(who)) = (s.library.item(id), s.library.item(person)) else { return };
+            built
+                .group_label(found.title().to_owned())
+                .item(item("Open its page", move |s, _| s.show_item(id)))
+                .item(item("Show in folder", move |s, _| s.reveal(id)))
+                .separator()
+                .item(item(&format!("Not this {}", who.title()), move |s, _| s.set_apart(person, id)))
         }
         Menu::Value(id, value) => {
             let Some(property) = s.library.catalog().get(&id) else { return };

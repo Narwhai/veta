@@ -229,7 +229,10 @@ fn line(s: &App, property: &Property, n: usize, value: &str, count: usize, p: &P
         .role("link")
         .focusable(true)
         .help(format!("Everything with “{value}”"))
-        .on_press(move |s: &mut App| s.show_shelf(shelf.clone()))
+        .on_press(move |s: &mut App| match &shelf {
+            Shelf::Value(property, name) if people::names_people(property) => s.show_anyone(name),
+            shelf => s.show_shelf(shelf.clone()),
+        })
         .truncate()
         .shrink();
     line.hover_group()

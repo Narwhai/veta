@@ -369,6 +369,12 @@ pub(super) fn key(text: &str) -> String {
     letters(&bare.replace('&', "and"))
 }
 
+/// A person's name as it's compared. One in signs alone is kept as it is.
+pub fn name_key(name: &str) -> String {
+    let key = letters(name);
+    if key.is_empty() { name.trim().to_owned() } else { key }
+}
+
 /// Letters and digits only, without case or accents.
 fn letters(text: &str) -> String {
     text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).map(plain).collect()
@@ -479,7 +485,7 @@ mod tests {
     use crate::property::ItemType;
 
     fn film(id: u64, title: &str, year: u32, minutes: u32, director: &str) -> Film {
-        let credit = Credit { person: 1, name: director.into(), role: Role::Director, character: None };
+        let credit = Credit { person: 1, name: director.into(), role: Role::Director, character: None, picture: None };
         Film {
             id,
             title: title.into(),

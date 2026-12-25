@@ -11,5 +11,6 @@ pub mod scan;
 pub mod value;
 
 pub use library::{
-    Artwork, Before, Change, Error, KindPlan, Library, Merged, Report, Result, Root, RootId, has_status,
+    Artwork, Before, Change, Error, KindPlan, Library, Merged, PARTS, Report, Result, Root, RootId, has_status,
 };
+pub use online::name_key;

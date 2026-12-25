@@ -9,6 +9,7 @@ mod item;
 mod managing;
 mod menus;
 mod merging;
+mod people;
 mod picking;
 mod properties;
 mod series;
@@ -160,6 +161,7 @@ fn type_icon(t: ItemType) -> &'static Icon {
         ItemType::Audiobook => &icons::AUDIOBOOK,
         ItemType::Audio => &icons::AUDIO,
         ItemType::Game => &icons::GAME,
+        ItemType::Person => &icons::PERSON,
     }
 }
 
@@ -178,12 +180,31 @@ fn byline(s: &App, item: &Item) -> String {
         ItemType::Audiobook => vec![shown(id::AUTHOR, Kind::List), shown(id::DURATION, Kind::Duration)],
         ItemType::Audio => vec![shown(id::ARTIST, Kind::List), shown(id::DURATION, Kind::Duration)],
         ItemType::Game => vec![shown(id::PLATFORM, Kind::Text), shown(id::YEAR, Kind::Number)],
+        // Their page says the rest.
+        ItemType::Person => vec![item.value(id::ROLE).texts().first().cloned(), works_of(item)],
     };
     parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
 }
 
+/// "8 films", or "5 works" of several sorts.
+fn works_of(item: &Item) -> Option<String> {
+    let Value::Number(count) = item.value(id::WORKS) else { return None };
+    let word = match item.value(id::APPEARS_IN).texts() {
+        [one] => one.to_lowercase(),
+        _ => "works".to_owned(),
+    };
+    let word = if *count == 1.0 { word.trim_end_matches('s').to_owned() } else { word };
+    Some(format!("{count} {word}"))
+}
+
 /// What an item's picture can be of, the best first: the poster of the film it is, else its file.
 fn subjects<'a>(s: &'a App, item: &'a Item) -> Vec<Subject<'a>> {
+    if let Some(person) = &item.person {
+        // Someone nobody has a picture of looks like what they did last.
+        let face = person.portrait.as_deref().map(|path| Subject::Film(path, Size::Poster));
+        let last = person.works.first().and_then(|(_, work)| s.library.item(*work));
+        return face.into_iter().chain(last.into_iter().flat_map(|work| subjects(s, work))).collect();
+    }
     let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
     // A book's own cover is the one someone has, and a comic's first page is larger than any.
     let has_own = !item.item_type.is_watched();
@@ -232,6 +253,16 @@ fn ringed_artwork(s: &App, image: Option<Image>, item: &Item, ratio: f32, ring: 
         let out = Some(-3.0);
         el().key("ring").pin(out, out, out, out).radius(6.5).border(2.0, ink)
     });
+    // A person's is round, so nobody takes it for a thing.
+    if item.person.is_some() {
+        let face = el().aspect_ratio(1.0).radius(1000.0).fill(p.ui.alpha(0.45));
+        let face = match image {
+            Some(image) => face.pixels_fit(image.pixels(), SurfaceFit::Fill),
+            None => face.center().child(icon(&icons::PERSON, 30.0).key("placeholder").color(p.tx3)),
+        };
+        let ring = ring.map(|r| r.radius(1000.0));
+        return face.children(ring);
+    }
     // Books come in every shape, with the title across all of it, and albums are square: those are
     // shown whole, standing on the same line. A little is still cropped, so most are the same size.
     let size = image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0);

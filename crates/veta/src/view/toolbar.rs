@@ -63,7 +63,7 @@ pub fn toolbar(s: &App, p: &Palette, cx: &mut Cx<App>, kit: &Kit, layer: &mut Ve
     let view = s.view();
     let types_label = match &view.types[..] {
         [] => "All types".to_owned(),
-        types => types.iter().map(|t| format!("{}s", t.label())).collect::<Vec<_>>().join(", "),
+        types => types.iter().map(|t| t.plural()).collect::<Vec<_>>().join(", "),
     };
     let name = |id: &PropertyId| s.library.catalog().get(id).map_or("deleted property", |p| &p.name);
     let filter_label = match view.filter.condition_count() {
@@ -242,17 +242,15 @@ fn types_body(s: &App, p: &Palette) -> El {
     let everything = check_row("type-all".into(), "Everything", types.is_empty(), p)
         .on_press(|s: &mut App| s.edit_view(|v| v.types.clear()));
     let rows = ItemType::ALL.into_iter().map(|t| {
-        check_row(format!("type-{}", t.code()), &format!("{}s", t.label()), types.contains(&t), p).on_press(
-            move |s: &mut App| {
-                s.edit_view(|v| {
-                    match v.types.iter().position(|x| *x == t) {
-                        Some(at) => drop(v.types.remove(at)),
-                        None => v.types.push(t),
-                    }
-                    v.types.sort();
-                })
-            },
-        )
+        check_row(format!("type-{}", t.code()), t.plural(), types.contains(&t), p).on_press(move |s: &mut App| {
+            s.edit_view(|v| {
+                match v.types.iter().position(|x| *x == t) {
+                    Some(at) => drop(v.types.remove(at)),
+                    None => v.types.push(t),
+                }
+                v.types.sort();
+            })
+        })
     });
     col().w(200.0).padding(6.0).gap(2.0).child(everything).child(divider(p)).children(rows)
 }

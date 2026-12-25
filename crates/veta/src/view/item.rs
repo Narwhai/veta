@@ -17,15 +17,15 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     let has_poster = item.film().is_some_and(|f| f.poster.is_some());
     let ratio =
         image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0).map(|(w, h)| w as f32 / h as f32);
-    let is_square = is_heard || item.item_type == ItemType::Game;
+    let is_square = is_heard || item.person.is_some() || item.item_type == ItemType::Game;
     let usual = match (is_square, is_read || has_poster) {
         (true, _) => 1.0,
         (_, true) => 2.0 / 3.0,
         _ => 16.0 / 9.0,
     };
-    let ratio = ratio.unwrap_or(usual).clamp(0.5, 2.6);
+    let ratio = ratio.filter(|_| item.person.is_none()).unwrap_or(usual).clamp(0.5, 2.6);
     let width = match () {
-        _ if ratio < 0.9 => COVER_W,
+        _ if ratio < 0.9 || item.person.is_some() => COVER_W,
         _ if ratio < 1.2 => SQUARE_W,
         _ => STILL_W,
     };
@@ -52,7 +52,13 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     let folder =
         button("item-reveal", &icons::FOLDER, "Show in folder", false, p).on_press(move |s: &mut App| s.reveal(id));
     // What was measured, just below, has a video's length.
+    let by = people::byline(s, item, p);
     let under = match item.item_type {
+        _ if by.is_some() => String::new(),
+        ItemType::Person => {
+            let roles = Some(item.value(id::ROLE).texts().join(", "));
+            [roles, works_of(item)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
+        }
         // Its series is right above.
         ItemType::Video | ItemType::Episode | ItemType::Volume => String::new(),
         _ => byline(s, item),
@@ -92,6 +98,7 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
         .gap(6.0)
         .children(series)
         .child(text(item.title().to_owned()).key("item-title").font(PAGE_TITLE).color(p.tx).wrap().selectable(true))
+        .children(by)
         .children((!under.is_empty()).then(|| text(under).key("item-byline").font(HEADING).color(p.tx2).wrap()))
         .child(
             row()
@@ -107,8 +114,9 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
                 .pb(8.0)
                 .gap(8.0)
                 .flex_wrap()
-                .child(open)
-                .child(folder)
+                .children(item.person.is_none().then_some(open))
+                .children(item.person.is_none().then_some(folder))
+                .children(person_page(item, p))
                 .children(films::actions(s, item, p))
                 .children(merging::action(s, item, p)),
         )
@@ -118,6 +126,7 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     // A series' details come after what's in it, which is what someone opens it for.
     let details = properties::properties(s, item, p, kit, layer);
     let (about, below) = match item.is_series() {
+        false if item.person.is_some() => (about.child(divider(p)).child(details), people::works(s, item, p)),
         true => {
             let details = col()
                 .key("item-details")
@@ -146,6 +155,18 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
         .child(row().w_full().gap(28.0).items_start().child(art).child(about))
         .children(below);
     col().key("item-page").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(body)
+}
+
+/// Where someone's page elsewhere is.
+fn person_page(item: &Item, p: &Palette) -> Option<El> {
+    let person = item.person.as_ref()?;
+    let (url, site) = (person.page.clone()?, person.numbers.first()?.0.name());
+    let page = button("person-page", &icons::LINK, site, false, p).help(format!("Their page on {site}"));
+    Some(page.on_press(move |s: &mut App, tx: &mut Tx| {
+        if let Err(e) = tx.open_url(&url) {
+            s.say(format!("Couldn't open {site}: {e:?}"));
+        }
+    }))
 }
 
 /// What was measured from its files: "2:32:10 · 1080p · H.264 · MKV · 4.1 GB".

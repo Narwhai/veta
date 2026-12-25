@@ -97,6 +97,14 @@ impl App {
         if let Some(art) = &self.art {
             art.set_online(self.films.online.clone());
         }
+        if let Some(id) = self.open_item().map(|i| i.id) {
+            self.ask_about(id);
+        }
+    }
+
+    /// The services that are on.
+    pub(super) fn online(&self) -> Arc<Online> {
+        self.films.online.clone()
     }
 
     /// Whether something of this type can be looked up now.
@@ -352,7 +360,7 @@ impl App {
 
     /// Whether most of what the view lists has a poster, which is portrait where stills are wide.
     pub(super) fn has_posters(&self) -> bool {
-        let items = self.library.items();
+        let items = self.library.all();
         let with = self.shown.order.iter().filter(|&&i| items[i].film().is_some_and(|f| f.poster.is_some())).count();
         with * 2 > self.shown.order.len()
     }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::item::Source;
-use crate::online::{Aired, Answer, Credit, Film, Lookup, Match, Role, Season, Titles, Work};
+use crate::online::{Aired, Answer, Credit, Film, Lookup, Match, PersonDetails, Role, Season, Service, Titles, Work};
 use crate::property::id;
 use crate::query::{Condition, Node, Operator, evaluate};
 use crate::value::Value;
@@ -419,7 +419,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
 
 /// A film as TMDB would describe it.
 fn film(id: u64, title: &str, director: &str) -> Film {
-    let credit = Credit { person: 5, name: director.into(), role: Role::Director, character: None };
+    let credit = Credit { person: 5, name: director.into(), role: Role::Director, character: None, picture: None };
     Film {
         id,
         title: title.into(),
@@ -427,6 +427,7 @@ fn film(id: u64, title: &str, director: &str) -> Film {
         released: Some("1985-01-30".into()),
         poster: Some(format!("/{id}.jpg")),
         credits: vec![credit],
+        has_faces: true,
         ..Film::default()
     }
 }
@@ -935,4 +936,134 @@ fn a_game_is_listed_without_what_comes_with_it() {
     assert_eq!(library.items()[0].files[0].size, whole as u64, "all of its folder");
     assert!(library.views().iter().any(|v| v.name == "Games"));
     assert_eq!(scan(&mut library), Report::default());
+}
+
+#[test]
+fn everyone_is_one_person_whatever_they_did() {
+    let place = Place::new();
+    place.book("books/fish.epub", "Catching the Big Fish", "David Lynch", "");
+    place.book("books/light.epub", "Color and Light in Nature", "David K. Lynch", "");
+    place.book("books/inland.epub", "Inland", "david lynch", "");
+    let mut library = place.library();
+    let who = |l: &Library, name: &str| l.people().iter().find(|p| p.title() == name).cloned();
+    let lynch = who(&library, "David Lynch").unwrap();
+    assert_eq!((library.people().len(), lynch.value(id::WORKS)), (2, &Value::Number(2.0)));
+    assert_eq!(lynch.value(id::ROLE).texts(), ["Author"]);
+    let fish = lookup_id(&library, "Catching the Big Fish");
+    assert_eq!(library.person(fish, "DAVID LYNCH").map(|p| p.id), Some(lynch.id));
+    // Nobody is a thing, and nobody is listed among them.
+    assert!(library.items().iter().all(|i| i.person.is_none()));
+    let shown = |l: &Library, types: &[ItemType]| {
+        evaluate(&View::new("A", types.to_vec()), l.catalog(), l.all(), "").order.len()
+    };
+    assert_eq!((shown(&library, &[]), shown(&library, &[ItemType::Person])), (3, 2));
+
+    // What's said about someone is theirs, and only then are they stored.
+    let stored = |l: &Library| -> i64 {
+        l.db.query_row("SELECT count(*) FROM items WHERE type = 'person'", [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(stored(&library), 0);
+    library.set(lynch.id, &id::RATING.into(), &["9".into()]).unwrap();
+    let mood = library.define("Mood", Kind::Text, &[]).unwrap();
+    library.change(&[lynch.id], &mood, Change::Set(&["dreamy".into()])).unwrap();
+    assert_eq!((stored(&library), library.item(lynch.id).unwrap().value(mood.as_str())), (1, &text("dreamy")));
+    assert_eq!(scan(&mut library), Report::default());
+    assert_eq!(library.item(lynch.id).unwrap().value(id::RATING), &Value::Number(9.0));
+
+    // A name that changes on a thing is someone else's.
+    library.set(fish, &id::AUTHOR.into(), &["Somebody".into()]).unwrap();
+    assert_eq!(library.item(lynch.id).unwrap().value(id::WORKS), &Value::Number(1.0));
+    assert!(who(&library, "Somebody").is_some());
+}
+
+fn lookup_id(library: &Library, title: &str) -> ItemId {
+    library.items().iter().find(|i| i.title() == title).unwrap().id
+}
+
+#[test]
+fn names_are_joined_and_namesakes_set_apart() {
+    let place = Place::new();
+    place.book("books/a.epub", "Earthlings", "Sayaka Murata", "");
+    place.book("books/b.epub", "Life Ceremony", "Sayaka Murata", "");
+    place.book("books/c.epub", "Konbini", "村田沙耶香", "");
+    place.book("books/d.epub", "Vanishing World", "Murata Sayaka", "");
+    place.book("books/e.epub", "The Land in Winter", "Andrew Miller", "");
+    place.book("books/f.epub", "Plumbing", "Andrew Miller", "");
+    let mut library = place.library();
+    let who = |l: &Library, name: &str| l.people().iter().find(|p| p.title() == name).cloned();
+    let works = |l: &Library, name: &str| who(l, name).map_or(0, |p| p.person.as_ref().unwrap().works.len());
+    let [en, ja, turned] = ["Sayaka Murata", "村田沙耶香", "Murata Sayaka"].map(|n| who(&library, n).unwrap());
+    let alike: Vec<&str> = library.look_alikes(&en).iter().map(|p| p.title()).collect();
+    assert_eq!(alike, ["Murata Sayaka"]);
+    assert!(library.could_merge(&en, &ja) && !library.could_merge(&en, &library.items()[0]));
+
+    library.set(ja.id, &id::RATING.into(), &["8".into()]).unwrap();
+    let joined = library.merge_people(en.id, ja.id).unwrap();
+    library.merge_people(turned.id, en.id).unwrap();
+    let all = library.item(turned.id).unwrap();
+    assert_eq!((works(&library, "Murata Sayaka"), all.value(id::RATING)), (4, &Value::Number(8.0)));
+    assert_eq!(all.value(id::ALSO_KNOWN_AS).texts(), ["Sayaka Murata", "村田沙耶香"]);
+    let konbini = lookup_id(&library, "Konbini");
+    assert_eq!(library.person(konbini, "村田沙耶香").map(|p| p.id), Some(turned.id));
+    // One of the names can go its own way again.
+    let (key, _) = all.person.as_ref().unwrap().joined.iter().find(|(_, shown)| shown == "村田沙耶香").unwrap();
+    library.separate(turned.id, &key.clone()).unwrap();
+    assert_eq!((works(&library, "Murata Sayaka"), works(&library, "村田沙耶香")), (3, 1));
+    library.undo(&joined).unwrap();
+
+    // Two of one name, once someone says so.
+    let miller = who(&library, "Andrew Miller").unwrap();
+    let plumbing = lookup_id(&library, "Plumbing");
+    let apart = library.set_apart(miller.id, plumbing).unwrap();
+    let millers: Vec<ItemId> = library.people().iter().filter(|p| p.title() == "Andrew Miller").map(|p| p.id).collect();
+    assert_eq!((millers.len(), works(&library, "Andrew Miller")), (2, 1));
+    let other = library.person(plumbing, "Andrew Miller").unwrap().id;
+    assert!(other != miller.id && millers.contains(&other));
+    // And one again, either way.
+    let merged = library.merge_people(miller.id, other).unwrap();
+    assert_eq!(library.item(miller.id).unwrap().value(id::WORKS), &Value::Number(2.0));
+    library.undo(&merged).unwrap();
+    library.undo(&apart).unwrap();
+    assert_eq!(works(&library, "Andrew Miller"), 2);
+}
+
+#[test]
+fn tmdb_tells_two_of_one_name_apart_and_says_who_they_are() {
+    let place = Place::new();
+    fs::create_dir_all(place.path("books")).unwrap();
+    for title in ["Heat (1995)", "Thief (1981)", "Dead Wood (2020)"] {
+        fs::write(place.path(&format!("books/{title}.mkv")), title).unwrap();
+    }
+    let mut library = place.library();
+    for (title, number) in [("Heat", 638), ("Thief", 638), ("Dead Wood", 9)] {
+        let mut found = film(number * 10 + title.len() as u64, title, "Michael Mann");
+        found.credits[0].person = number;
+        found.credits[0].picture = Some(format!("/{number}.jpg"));
+        library.choose(lookup_id(&library, title), &found).unwrap();
+    }
+    let manns: Vec<&Item> = library.people().iter().filter(|p| p.title() == "Michael Mann").collect();
+    let mut works: Vec<usize> = manns.iter().map(|p| p.person.as_ref().unwrap().works.len()).collect();
+    works.sort();
+    assert_eq!(works, [1, 2]);
+    let mann = library.person(lookup_id(&library, "Heat"), "Michael Mann").unwrap().clone();
+    let person = mann.person.as_ref().unwrap();
+    assert_eq!((person.portrait.as_deref(), &person.numbers[..]), (Some("/638.jpg"), &[(Service::Tmdb, 638)][..]));
+
+    assert_eq!(library.person_due(mann.id).unwrap(), [(Service::Tmdb, 638)]);
+    let details = PersonDetails {
+        name: "Michael Mann".into(),
+        also: vec!["마이클 만".into()],
+        about: "An American director.".into(),
+        born: Some("1943-02-05".into()),
+        country: Some("United States of America".into()),
+        ..PersonDetails::default()
+    };
+    library.keep_person(Service::Tmdb, 638, Some(&details)).unwrap();
+    let mann = library.item(mann.id).unwrap();
+    assert!(library.person_due(mann.id).unwrap().is_empty());
+    assert_eq!(
+        (mann.value(id::DESCRIPTION), mann.source(id::BORN)),
+        (&text("An American director."), Some(Source::Online))
+    );
+    assert_eq!(mann.value(id::ALSO_KNOWN_AS).texts(), ["마이클 만"]);
 }

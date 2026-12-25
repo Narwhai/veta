@@ -56,7 +56,7 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
                         let cards = s.cards(start, section);
                         let version = (s.version, card_w.to_bits(), marks(s, cards), pictures(s, cards), look);
                         memo(key.clone(), version, || {
-                            let cards = s.cards(start, section).iter().map(|&i| &s.library.items()[i]).map(|i| {
+                            let cards = s.cards(start, section).iter().map(|&i| &s.library.all()[i]).map(|i| {
                                 card(
                                     s,
                                     format!("card-{}", i.id),
@@ -72,7 +72,7 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
                         let is_selected = selected_in(s, &[index]).is_some();
                         let version = (s.version, marks(s, &[index]), width.to_bits(), look);
                         memo(key.clone(), version, || {
-                            table::item_row(s, key, &s.library.items()[index], n, is_selected, &p)
+                            table::item_row(s, key, &s.library.all()[index], n, is_selected, &p)
                         })
                     }
                 }
@@ -102,19 +102,19 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
 
 /// Which of `items` the keyboard is on and which are picked, and whether a press picks.
 fn marks(s: &App, items: &[usize]) -> (Option<usize>, Vec<bool>, bool) {
-    let is_picked = |i: &usize| s.picked.contains(&s.library.items()[*i].id);
+    let is_picked = |i: &usize| s.picked.contains(&s.library.all()[*i].id);
     (selected_in(s, items), items.iter().map(is_picked).collect(), s.is_picking())
 }
 
 /// Which of `items` is selected.
 fn selected_in(s: &App, items: &[usize]) -> Option<usize> {
     let selected = s.selected?;
-    items.iter().copied().find(|&i| s.library.items()[i].id == selected)
+    items.iter().copied().find(|&i| s.library.all()[i].id == selected)
 }
 
 /// The pictures cards show, so they're built again when one arrives.
 fn pictures(s: &App, items: &[usize]) -> Vec<Option<ImageId>> {
-    let shown = |i: &usize| s.art.as_ref()?.shown(&subjects(s, &s.library.items()[*i]));
+    let shown = |i: &usize| s.art.as_ref()?.shown(&subjects(s, &s.library.all()[*i]));
     items.iter().map(shown).collect()
 }
 

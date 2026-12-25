@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use super::host::Host;
 use super::matching::{Alike, alike, key, same_person};
 use super::tmdb::text;
-use super::{Answer, Credit, Edition, Film, Lookup, Role, Trouble, Work};
+use super::{Answer, Credit, Edition, Film, Lookup, PersonDetails, Role, Service, Trouble, Work};
 use crate::extract::plain_text;
 use crate::value::text_key;
 
@@ -85,7 +85,13 @@ impl OpenLibrary {
             // "Abraham Silberschatz; Greg Gagne; Peter B. Galvin".
             for name in listed.split(';').map(str::trim) {
                 if credits.iter().all(|c| text_key(&c.name) != text_key(name)) {
-                    credits.push(Credit { person, name: name.to_owned(), role: Role::Author, character: None });
+                    credits.push(Credit {
+                        person,
+                        name: name.to_owned(),
+                        role: Role::Author,
+                        character: None,
+                        picture: None,
+                    });
                 }
             }
         }
@@ -133,13 +139,32 @@ impl OpenLibrary {
         Ok(self.search(&query, OFFERED)?.into_iter().map(|found| found.film).collect())
     }
 
+    /// An author by their number.
+    pub(super) fn person(&self, number: u64) -> Result<Option<PersonDetails>, Trouble> {
+        let url = format!("{}/authors/OL{number}A.json", self.api);
+        let Some(json) = self.host.ask(|a: &ureq::Agent| a.get(&url).call())? else { return Ok(None) };
+        let about = text(&json["bio"]).or_else(|| text(&json["bio"]["value"])).unwrap_or_default();
+        let photo = json["photos"].as_array().into_iter().flatten().filter_map(Json::as_i64).find(|n| *n > 0);
+        Ok(Some(PersonDetails {
+            name: text(&json["name"]).unwrap_or_default(),
+            also: json["alternate_names"].as_array().into_iter().flatten().filter_map(text).collect(),
+            about: described(&about, &[]),
+            born: text(&json["birth_date"]).and_then(|d| written_date(&d)),
+            died: text(&json["death_date"]).and_then(|d| written_date(&d)),
+            country: None,
+            birthplace: None,
+            picture: photo.map(|n| format!("{}{n}-L.jpg", self.covers.replace("/b/id/", "/a/id/"))),
+            page: Some(Service::OpenLibrary.person_page(number)),
+        }))
+    }
+
     /// A cover by its whole address, which has to be one of theirs.
     pub(super) fn picture(&self, url: &str) -> Result<Option<Vec<u8>>, Trouble> {
-        if url.starts_with(&self.covers) { self.host.picture(url) } else { Ok(None) }
+        if self.has(url) { self.host.picture(url) } else { Ok(None) }
     }
 
     pub(super) fn has(&self, url: &str) -> bool {
-        url.starts_with(&self.covers)
+        url.starts_with(&self.covers) || url.starts_with(&self.covers.replace("/b/id/", "/a/id/"))
     }
 }
 
@@ -263,6 +288,25 @@ fn by_title(item: &Lookup, found: &[Found]) -> Answer {
         }
         several => Answer::Unsure(several.iter().take(OFFERED).map(|f| f.film.clone()).collect()),
     }
+}
+
+/// A date in words: "12 January 1949", "January 12, 1949", "1949".
+fn written_date(date: &str) -> Option<String> {
+    let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let (mut year, mut month, mut day) = (None, None, None);
+    for word in date.split([' ', ',', '/']).map(|w| w.trim_matches('.').to_lowercase()).filter(|w| !w.is_empty()) {
+        match word.parse::<u32>() {
+            Ok(n) if n > 31 => year = Some(n),
+            Ok(n) => day = Some(n),
+            Err(_) => month = month.or_else(|| months.iter().position(|m| word.starts_with(m)).map(|m| m + 1)),
+        }
+    }
+    let written = match (year?, month, day) {
+        (year, Some(month), Some(day)) => format!("{year:04}-{month:02}-{day:02}"),
+        (year, Some(month), None) => format!("{year:04}-{month:02}"),
+        (year, ..) => format!("{year:04}"),
+    };
+    crate::value::PartialDate::parse(&written).map(|d| d.to_string())
 }
 
 /// A title as it can be asked for: words only.

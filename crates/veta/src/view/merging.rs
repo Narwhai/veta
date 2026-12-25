@@ -6,14 +6,23 @@ use super::*;
 pub fn action(s: &App, item: &Item, p: &Palette) -> Option<El> {
     let id = item.id;
     if s.merger.as_ref().is_some_and(|m| m.item == id)
-        || !s.library.items().iter().any(|i| s.library.could_merge(item, i))
+        || !s.library.all().iter().any(|i| s.library.could_merge(item, i))
     {
         return None;
     }
-    let label = if s.has_copies { "Merge copies…" } else { "Merge…" };
+    let label = match (s.has_copies, item.person.is_some()) {
+        (true, true) => "Same person as…",
+        (false, true) => "Merge…",
+        (true, false) => "Merge copies…",
+        (false, false) => "Merge…",
+    };
     Some(
         button("item-merge", &icons::MERGE, label, false, p)
-            .help("Make this and another copy of it one")
+            .help(if item.person.is_some() {
+                "Make this and another name for them one person"
+            } else {
+                "Make this and another copy of it one"
+            })
             .on_press(move |s: &mut App, tx: &mut Tx| s.start_merging(id, tx)),
     )
 }
@@ -23,7 +32,11 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
     let into = item.id;
     let field = TextInput::new(&merger.input)
         .label("The other copy")
-        .placeholder("Find the other copy by title, author or file name")
+        .placeholder(if item.person.is_some() {
+            "Find their other name"
+        } else {
+            "Find the other copy by title, author or file name"
+        })
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None)
         .on_edit(|s: &mut App| s.merger_input())
@@ -42,6 +55,9 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
     let others = s.mergeable(item);
     let has_typed = !merger.input.text.trim().is_empty();
     let said = match (others.is_empty(), has_typed) {
+        (true, false) if item.person.is_some() => "Nobody here has the same name. Type to find who they also are.",
+        (false, _) if item.person.is_some() => "Press the name that's also theirs:",
+        (true, true) if item.person.is_some() => "Nobody by that name.",
         (true, false) => "Nothing else here looks like another copy. Type to find it yourself.",
         (true, true) => "Nothing by that name.",
         (false, false) => "These look like the same thing. Press one to put its files here:",

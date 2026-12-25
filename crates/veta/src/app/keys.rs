@@ -96,7 +96,7 @@ impl App {
     fn move_selection(&mut self, across: isize, down: isize, tx: &mut Tx) {
         let rows: Vec<(usize, Vec<usize>)> =
             self.rows.iter().enumerate().map(|(n, r)| (n, self.in_row(*r))).filter(|(_, r)| !r.is_empty()).collect();
-        let id_of = |index: usize| -> ItemId { self.library.items()[index].id };
+        let id_of = |index: usize| -> ItemId { self.library.all()[index].id };
         let at = self.selected.and_then(|id| {
             rows.iter().enumerate().find_map(|(r, (_, items))| Some((r, items.iter().position(|&i| id_of(i) == id)?)))
         });

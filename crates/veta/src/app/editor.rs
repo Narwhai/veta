@@ -75,7 +75,7 @@ impl App {
         };
         let is_listed = |p: &Property| {
             let has = !item.value(p.id.as_str()).is_none() && p.applies_to(item.item_type);
-            let always = ALWAYS.contains(&p.id.as_str());
+            let always = ALWAYS.contains(&p.id.as_str()) && p.applies_to(item.item_type);
             has || always || item.edited.contains(&p.id) || open == Some(&Cell::Value(p.id.clone()))
         };
         self.library

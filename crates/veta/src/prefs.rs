@@ -23,6 +23,8 @@ pub struct Prefs {
     asked: [Option<bool>; 3],
     /// Which title films go by.
     pub titles: Titles,
+    /// Whether a view of everyone was made once.
+    pub people: bool,
     /// Someone's own key for TMDB, empty without one.
     pub tmdb_key: String,
 }
@@ -35,7 +37,7 @@ impl Prefs {
     /// Nothing reaches the disk: tests and headless runs. They're mostly about the library, so
     /// that's where they start.
     pub fn memory() -> Prefs {
-        Prefs { tab: Tab::Library, ..Prefs::from(Store::memory()) }
+        Prefs { tab: Tab::Library, people: true, ..Prefs::from(Store::memory()) }
     }
 
     fn from(store: Store) -> Prefs {
@@ -48,9 +50,10 @@ impl Prefs {
         let view = text("view").and_then(|id| ViewId::parse(&id));
         let tab = text("tab").and_then(|id| Tab::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let asked = Service::ALL.map(|s| text(service_key(s)).map(|on| on == "on"));
+        let people = text("people").is_some();
         let tmdb_key = text("tmdb_key").unwrap_or_default();
         let titles = text("titles").and_then(|id| Titles::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
-        Prefs { tab, titles, theme, appearance: appearance.unwrap_or_default(), view, asked, tmdb_key, store }
+        Prefs { tab, titles, theme, appearance: appearance.unwrap_or_default(), view, asked, people, tmdb_key, store }
     }
 
     /// Whether a service is asked, once someone has said.
@@ -72,6 +75,7 @@ impl Prefs {
             entries.extend(on.map(|on| (service_key(service), if on { "on" } else { "off" }.to_owned())));
         }
         entries.push(("titles", self.titles.id().to_owned()));
+        entries.extend(self.people.then(|| ("people", "welcomed".to_owned())));
         entries.push(("tmdb_key", self.tmdb_key.clone()));
         for (key, value) in entries {
             if let Err(e) = self.store.set(key, &Json::String(value)) {

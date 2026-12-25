@@ -51,6 +51,12 @@ line_icon!(
     "M15.5 11.5 V11.6",
     "M18 10.5 V10.6"
 );
+line_icon!(
+    PERSON,
+    "v-person",
+    "M12 4 A4 4 0 1 0 12 12 A4 4 0 1 0 12 4 Z",
+    "M4.5 20.5 C4.5 16.5 8 14.5 12 14.5 C16 14.5 19.5 16.5 19.5 20.5"
+);
 line_icon!(AUDIO, "v-audio", "M4 10 V14", "M8 7 V17", "M12 4 V20", "M16 8 V16", "M20 10 V14");
 line_icon!(
     EVERYTHING,

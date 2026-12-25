@@ -58,7 +58,7 @@ impl App {
     /// Picks everything from the last one pressed to this one, as the view lists them.
     pub fn pick_to(&mut self, id: ItemId) {
         let listed: Vec<ItemId> =
-            self.rows.iter().flat_map(|r| self.in_row(*r)).map(|i| self.library.items()[i].id).collect();
+            self.rows.iter().flat_map(|r| self.in_row(*r)).map(|i| self.library.all()[i].id).collect();
         let place = |id: ItemId| listed.iter().position(|i| *i == id);
         let from = self.pick_anchor.or(self.selected).and_then(place);
         let (Some(from), Some(to)) = (from, place(id)) else { return self.toggle_pick(id) };
@@ -68,14 +68,14 @@ impl App {
 
     /// Picks everything the view shows, folded groups included.
     pub fn pick_all(&mut self) {
-        let items = self.library.items();
+        let items = self.library.all();
         self.picked.extend(self.shown.order.iter().map(|&i| items[i].id));
         self.picks_changed();
     }
 
     /// Picks a group of the view.
     pub fn pick_section(&mut self, section: usize) {
-        let items = self.library.items();
+        let items = self.library.all();
         self.picked.extend(self.shown.sections[section].items.iter().map(|&i| items[i].id));
         self.picks_changed();
     }
@@ -88,7 +88,7 @@ impl App {
 
     /// How many are picked that the view doesn't show, since a search or another view hides them.
     pub fn picked_elsewhere(&self) -> usize {
-        let items = self.library.items();
+        let items = self.library.all();
         self.picked.len() - self.shown.order.iter().filter(|&&i| self.picked.contains(&items[i].id)).count()
     }
 

@@ -60,7 +60,7 @@ pub fn fits(s: &App) -> Rc<Widths> {
         return fits.clone();
     }
     let fit = |property: &Property| {
-        let of = |&i: &usize| shown(property.kind, cell_value(&s.library.items()[i], property));
+        let of = |&i: &usize| shown(property.kind, cell_value(&s.library.all()[i], property));
         let mut texts: Vec<String> = s.shown.order.iter().filter_map(of).collect();
         if texts.len() > FIT_SAMPLE {
             texts.select_nth_unstable_by_key(FIT_SAMPLE - 1, |t| Reverse(t.chars().count()));

@@ -8,6 +8,7 @@ mod artwork;
 mod backup;
 mod change;
 mod films;
+mod people;
 mod schema;
 mod series;
 #[cfg(test)]
@@ -31,6 +32,7 @@ use crate::value::{Kind, Value, text_key};
 pub use apply::Report;
 pub use artwork::Artwork;
 pub use change::{Before, Change, KindPlan};
+pub use people::PARTS;
 pub use series::has_status;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -78,7 +80,11 @@ pub struct Library {
     roots: Vec<Root>,
     items: Vec<Item>,
     /// Where each is among them.
+    /// How many of them are things. Everyone comes after.
+    things: usize,
     places: HashMap<ItemId, usize>,
+    /// Who a name on something is, by its key.
+    named: HashMap<(String, ItemId), ItemId>,
     views: Vec<View>,
     titles: Titles,
 }
@@ -114,7 +120,9 @@ impl Library {
             catalog: Catalog::default(),
             roots: Vec::new(),
             items: Vec::new(),
+            things: 0,
             places: HashMap::new(),
+            named: HashMap::new(),
             views: Vec::new(),
             titles: Titles::default(),
         };
@@ -137,7 +145,7 @@ impl Library {
 
     /// Every item with a file in one of the folders, in library order.
     pub fn items(&self) -> &[Item] {
-        &self.items
+        &self.items[..self.things]
     }
 
     pub fn item(&self, id: ItemId) -> Option<&Item> {
@@ -190,25 +198,37 @@ impl Library {
         self.catalog = read_catalog(&self.db)?;
         self.roots = read_roots(&self.db)?;
         self.items = self.read_items(None)?;
-        self.sort();
-        Ok(())
+        self.items.sort_by(Item::library_order);
+        self.things = self.items.len();
+        self.show_people()
     }
 
-    fn sort(&mut self) {
-        self.items.sort_by(Item::library_order);
+    /// Notes where each item is.
+    fn place(&mut self) {
         self.places = self.items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
     }
 
     /// Reads one item again after a change to it.
     fn refresh(&mut self, id: ItemId) -> Result<()> {
+        if self.item(id).is_some_and(|i| i.person.is_some()) {
+            return self.show_people();
+        }
         // A series and what's in it depend on each other.
         if self.item(id).is_none_or(|i| i.parent.is_some() || i.is_series()) {
             return self.reload();
         }
+        let before = self.item(id).map(people::names);
         let fresh = self.read_items(Some(id))?;
+        let everyone = self.items.split_off(self.things);
         self.items.retain(|i| i.id != id);
         self.items.extend(fresh);
-        self.sort();
+        self.items.sort_by(Item::library_order);
+        self.things = self.items.len();
+        if self.items.iter().find(|i| i.id == id).map(people::names) != before {
+            return self.show_people();
+        }
+        self.items.extend(everyone);
+        self.place();
         Ok(())
     }
 
@@ -475,6 +495,9 @@ impl Library {
     /// The items that look like another copy of this one: matched with the same thing, or with the
     /// same title before its subtitle and nothing known that tells them apart.
     pub fn look_alikes(&self, item: &Item) -> Vec<&Item> {
+        if item.person.is_some() {
+            return self.like_person(item);
+        }
         let key = |i: &Item| text_key(&crate::online::books::main_title(i.title())).replace(' ', "");
         let people = |i: &Item| {
             [id::AUTHOR, id::DIRECTOR, id::ARTIST]
@@ -498,7 +521,7 @@ impl Library {
             let same_year = year(item).zip(year(other)).is_none_or(|(a, b)| a == b);
             !own.is_empty() && own == key(other) && agrees && same_year
         };
-        self.items.iter().filter(is_like).collect()
+        self.items().iter().filter(is_like).collect()
     }
 
     /// Makes two items one, with the files of both. What's typed on `into` wins. No file is touched.
@@ -763,6 +786,11 @@ fn write_view(db: &Connection, view: &View) -> Result<()> {
 }
 
 fn write_edit(db: &Connection, item: ItemId, property: &PropertyId, stored: &[String]) -> Result<()> {
+    // Someone nothing was said about yet isn't stored. Everything else is.
+    db.execute(
+        "INSERT OR IGNORE INTO items(id, type, added) VALUES (?,?,0)",
+        params![item.to_string(), ItemType::Person.code()],
+    )?;
     // An existing row keeps its id, and with it its place on the item's page.
     db.execute(
         "INSERT INTO edits(item, property, stored) VALUES (?,?,?)

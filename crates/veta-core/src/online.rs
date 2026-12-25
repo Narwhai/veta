@@ -21,6 +21,7 @@ use crate::property::{ItemType, id};
 
 pub use books::OpenLibrary;
 pub use manga::MangaUpdates;
+pub use matching::name_key;
 pub use shows::{Aired, Place, Season};
 pub use tmdb::{Size, Tmdb};
 
@@ -82,6 +83,17 @@ impl Online {
         found.unwrap_or(Ok(Vec::new()))
     }
 
+    /// Someone, by the number a service has for them. `None` when it has nobody, and `Ok(None)` inside
+    /// when it's turned off.
+    pub fn person(&self, service: Service, number: u64) -> Result<Option<Option<PersonDetails>>, Trouble> {
+        let found = match service {
+            Service::Tmdb => self.tmdb.as_ref().map(|tmdb| tmdb.person(number)),
+            Service::OpenLibrary => self.books.as_ref().map(|books| books.person(number)),
+            Service::MangaUpdates => None,
+        };
+        found.transpose()
+    }
+
     /// A picture's bytes, or `None` when it's gone or its source is turned off.
     pub fn picture(&self, path: &str, size: Size) -> Result<Option<Option<Vec<u8>>>, Trouble> {
         let books = self.books.as_ref().filter(|books| books.has(path));
@@ -106,7 +118,7 @@ pub enum Work {
 }
 
 /// Who can be asked, each only once someone says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Service {
     Tmdb,
     MangaUpdates,
@@ -127,6 +139,65 @@ impl Service {
             Service::MangaUpdates => "MangaUpdates",
             Service::OpenLibrary => "Open Library",
         }
+    }
+
+    /// As the cache stores it.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Service::Tmdb => "tmdb",
+            Service::MangaUpdates => "mangaupdates",
+            Service::OpenLibrary => "openlibrary",
+        }
+    }
+
+    pub(crate) fn from_code(code: &str) -> Option<Service> {
+        Service::ALL.into_iter().find(|s| s.code() == code)
+    }
+
+    /// The page about someone with this number.
+    pub(crate) fn person_page(self, number: u64) -> String {
+        match self {
+            Service::Tmdb => format!("https://www.themoviedb.org/person/{number}"),
+            Service::OpenLibrary => format!("https://openlibrary.org/authors/OL{number}A"),
+            Service::MangaUpdates => format!("https://www.mangaupdates.com/authors.html?id={number}"),
+        }
+    }
+}
+
+/// What a service says about someone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersonDetails {
+    pub name: String,
+    /// Other names of theirs, and how others write them.
+    pub also: Vec<String>,
+    pub about: String,
+    /// `YYYY-MM-DD`, or as much of it as is known.
+    pub born: Option<String>,
+    pub died: Option<String>,
+    pub birthplace: Option<String>,
+    pub country: Option<String>,
+    /// For [`Online::picture`].
+    pub picture: Option<String>,
+    pub page: Option<String>,
+}
+
+impl PersonDetails {
+    pub(crate) fn page(&self) -> Option<String> {
+        self.page.clone()
+    }
+
+    /// As a person's values.
+    pub(crate) fn metadata(&self) -> Metadata {
+        let about = Some(self.about.clone()).filter(|a| !a.is_empty());
+        let values = [
+            (id::DESCRIPTION, about),
+            (id::BORN, self.born.clone()),
+            (id::DIED, self.died.clone()),
+            (id::BIRTHPLACE, self.birthplace.clone()),
+            (id::COUNTRY, self.country.clone()),
+        ];
+        values.into_iter().filter_map(|(id, value)| Some((id.into(), vec![value?]))).collect()
     }
 }
 
@@ -226,6 +297,9 @@ pub struct Film {
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub credits: Vec<Credit>,
+    /// Whether the credits were read with their pictures, which older ones weren't.
+    #[serde(default)]
+    pub has_faces: bool,
     /// A show's, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seasons: Vec<Season>,
@@ -250,6 +324,9 @@ pub struct Credit {
     /// Who an actor plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<String>,
+    /// Their picture, by its path on TMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +361,11 @@ impl Film {
             seen.push(c.person);
             is_new.then_some(c.name.as_str())
         })
+    }
+
+    /// Whether it's from before pictures of people were kept.
+    pub(crate) fn lacks_faces(&self) -> bool {
+        self.work.service() == Service::Tmdb && !self.has_faces && !self.credits.is_empty()
     }
 
     /// Its web page.

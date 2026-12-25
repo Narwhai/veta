@@ -43,12 +43,15 @@ impl App {
             let text = format!("{text} {}", files.collect::<Vec<_>>().join(" ")).to_lowercase();
             words.iter().all(|w| text.contains(w))
         };
-        let others = self.library.items().iter().filter(|other| self.library.could_merge(item, other));
+        let others = self.library.all().iter().filter(|other| self.library.could_merge(item, other));
         others.filter(has_words).take(LISTED).collect()
     }
 
     /// Puts another item's files with this one's, and offers to undo it.
     pub fn merge(&mut self, into: ItemId, from: ItemId) {
+        if self.library.item(into).is_some_and(|i| i.person.is_some()) {
+            return self.merge_people(into, from);
+        }
         self.merger = None;
         self.close_editor();
         let Some(title) = self.library.item(from).map(|i| i.title().to_owned()) else { return };

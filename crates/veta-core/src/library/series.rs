@@ -83,7 +83,7 @@ impl Library {
         {
             let is_new = now.contains(kind.code()) && !before.contains(kind.code());
             if is_new && !self.views.iter().any(|v| v.types.contains(&kind)) {
-                self.save_view(View::new(format!("{}s", kind.label()), [kind]))?;
+                self.save_view(View::new(kind.plural(), [kind]))?;
             }
         }
         Ok(())
@@ -115,7 +115,8 @@ impl Library {
 
     /// Whether any file of an item, or of its parts, was there at the last scan.
     pub fn is_available(&self, item: &Item) -> bool {
-        item.is_available() || self.children(item).any(Item::is_available)
+        // Someone is always there.
+        item.person.is_some() || item.is_available() || self.children(item).any(Item::is_available)
     }
 }
 

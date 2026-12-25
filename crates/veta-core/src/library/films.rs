@@ -13,7 +13,11 @@ use crate::value::Value;
 
 /// Throws away what's been kept as long as TMDB allows.
 pub(super) fn expire(cache: &Connection, now: i64) -> Result<()> {
-    for sql in ["DELETE FROM titles WHERE fetched < ?", "DELETE FROM pictures WHERE fetched < ?"] {
+    for sql in [
+        "DELETE FROM titles WHERE fetched < ?",
+        "DELETE FROM pictures WHERE fetched < ?",
+        "DELETE FROM people WHERE fetched < ?",
+    ] {
         cache.execute(sql, [now - KEEP])?;
     }
     Ok(())
@@ -111,7 +115,7 @@ impl Library {
         let mut searched =
             self.cache.prepare("SELECT 1 FROM searches WHERE item = ? AND asked = ? AND searched >= ?")?;
         let mut out = Vec::new();
-        for item in self.items.iter().filter(|i| Work::of(i.item_type).is_some()) {
+        for item in self.items().iter().filter(|i| Work::of(i.item_type).is_some()) {
             let mut lookup = self.lookup(item);
             let is_done = match &item.matched {
                 Match::Refused => true,
@@ -121,7 +125,7 @@ impl Library {
                     // Someone with a new season wants it sooner than the show would be fetched again.
                     let keeps = if film.is_behind(&lookup.episodes) { BEHIND } else { REFRESH };
                     let is_kept = fetched.exists(params![film.work.code(), film.id as i64, now - keeps])?;
-                    is_kept && !film.lacks(&lookup.episodes)
+                    is_kept && !film.lacks(&lookup.episodes) && !film.lacks_faces()
                 }
                 Match::NotFound | Match::Unsure(_) => {
                     searched.exists(params![item.id.to_string(), lookup.asked(), now - RETRY])?

@@ -159,6 +159,14 @@ pub(super) fn open_cache(dir: Option<&Path>) -> Result<Connection> {
                  searched INTEGER NOT NULL,
                  films TEXT NOT NULL
              ) WITHOUT ROWID;
+             -- What services say about people, by their numbers.
+             CREATE TABLE IF NOT EXISTS people (
+                 service TEXT NOT NULL,
+                 id INTEGER NOT NULL,
+                 fetched INTEGER NOT NULL,
+                 body TEXT NOT NULL,
+                 PRIMARY KEY(service, id)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS pictures (
                  path TEXT NOT NULL,
                  size TEXT NOT NULL,

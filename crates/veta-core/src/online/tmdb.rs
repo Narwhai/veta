@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::Value as Json;
 
 use super::host::Host;
-use super::{Credit, Film, Role, Trouble, Work};
+use super::{Credit, Film, PersonDetails, Role, Service, Trouble, Work};
 use crate::extract::language;
 use crate::property::ItemType;
 
@@ -82,6 +82,23 @@ impl Tmdb {
         params.extend(year.as_deref().map(|y| ("year", y)));
         let Some(answer) = self.get("/search/movie", &params)? else { return Ok(Vec::new()) };
         Ok(answer["results"].as_array().into_iter().flatten().filter_map(Hit::read).collect())
+    }
+
+    /// Someone by their number.
+    pub(super) fn person(&self, number: u64) -> Result<Option<PersonDetails>, Trouble> {
+        let Some(json) = self.get(&format!("/person/{number}"), &[])? else { return Ok(None) };
+        let place = text(&json["place_of_birth"]);
+        Ok(Some(PersonDetails {
+            name: text(&json["name"]).unwrap_or_default(),
+            also: json["also_known_as"].as_array().into_iter().flatten().filter_map(text).collect(),
+            about: text(&json["biography"]).unwrap_or_default(),
+            born: text(&json["birthday"]),
+            died: text(&json["deathday"]),
+            country: place.as_deref().and_then(country),
+            birthplace: place,
+            picture: text(&json["profile_path"]),
+            page: Some(Service::Tmdb.person_page(number)),
+        }))
     }
 
     /// What the people called this directed.
@@ -248,6 +265,19 @@ pub(super) fn text(v: &Json) -> Option<String> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
+/// The country a place of birth ends in: "Missoula, Montana, USA".
+fn country(place: &str) -> Option<String> {
+    let last = place.rsplit([',', '-']).next()?.trim().trim_matches(['[', ']', '.']);
+    let last = last.strip_prefix("now ").unwrap_or(last);
+    let name = match last {
+        "USA" | "U.S.A." | "US" | "U.S." | "United States" => "United States of America",
+        "UK" | "U.K." | "England" | "Scotland" | "Wales" => "United Kingdom",
+        "Korea" => "South Korea",
+        other => other,
+    };
+    (!name.is_empty() && !name.contains(|c: char| c.is_ascii_digit())).then(|| name.to_owned())
+}
+
 /// Reads a film's details or a show's, and every title it has gone by. The two differ in what a
 /// few things are called.
 pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
@@ -259,7 +289,7 @@ pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
     let mut credits = Vec::new();
     let mut add = |person: &Json, role: Role| {
         if let (Some(id), Some(name)) = (person["id"].as_u64(), text(&person["name"])) {
-            credits.push(Credit { person: id, name, role, character: None });
+            credits.push(Credit { person: id, name, role, character: None, picture: text(&person["profile_path"]) });
         }
     };
     json["created_by"].as_array().into_iter().flatten().for_each(|p| add(p, Role::Creator));
@@ -286,7 +316,8 @@ pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
     cast.sort_by_key(|p| p["order"].as_u64().unwrap_or(u64::MAX));
     credits.extend(cast.into_iter().take(CAST).filter_map(|p| {
         let character = text(&p["character"]).or_else(|| text(&p["roles"][0]["character"]));
-        Some(Credit { person: p["id"].as_u64()?, name: text(&p["name"])?, role: Role::Cast, character })
+        let picture = text(&p["profile_path"]);
+        Some(Credit { person: p["id"].as_u64()?, name: text(&p["name"])?, role: Role::Cast, character, picture })
     }));
     let mut studios = names(&json["networks"], "name");
     if studios.is_empty() {
@@ -299,6 +330,7 @@ pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
         volumes: None,
         subjects: Vec::new(),
         edition: None,
+        has_faces: true,
         original_title: either("original_title", "original_name").unwrap_or_else(|| title.clone()),
         released: first_shown(json),
         minutes: json["runtime"].as_u64().filter(|m| *m > 0).and_then(|m| m.try_into().ok()),

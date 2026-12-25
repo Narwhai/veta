@@ -48,18 +48,18 @@ fn main() {
             }),
             ("item", |s| {
                 scene_view(s, 1);
-                if let Some(id) = s.shown.order.first().map(|&i| s.library.items()[i].id) {
+                if let Some(id) = s.shown.order.first().map(|&i| s.library.all()[i].id) {
                     s.show_item(id);
                 }
             }),
             ("editing", |s| {
-                if let Some(id) = s.shown.order.first().map(|&i| s.library.items()[i].id) {
+                if let Some(id) = s.shown.order.first().map(|&i| s.library.all()[i].id) {
                     s.show_item(id);
                     s.edit_cell(Target::Item(id), Cell::Value("status".into()));
                 }
             }),
             ("adding", |s| {
-                if let Some(id) = s.shown.order.first().map(|&i| s.library.items()[i].id) {
+                if let Some(id) = s.shown.order.first().map(|&i| s.library.all()[i].id) {
                     s.show_item(id);
                     s.edit_cell(Target::Item(id), Cell::Add);
                 }
@@ -95,6 +95,25 @@ fn main() {
                 let has_original = |i: &&Item| i.item_type == ItemType::Book && !i.value("original_title").is_none();
                 if let Some(id) = s.library.items().iter().find(has_original).map(|i| i.id) {
                     s.show_item(id);
+                }
+            }),
+            // This one needs albums and films.
+            ("person", |s| {
+                app::films::connect_for_show(s);
+                let most = s.library.people().iter().max_by_key(|p| {
+                    p.person.as_ref().map_or(0, |p| {
+                        let part = |part: &str| p.works.iter().filter(|(w, _)| *w == part).count();
+                        part("director") * 3 + part("cast")
+                    })
+                });
+                if let Some(id) = most.map(|p| p.id) {
+                    s.show_item(id);
+                }
+            }),
+            ("people", |s| {
+                if let Some(at) = s.views.iter().position(|v| v.types == [ItemType::Person]) {
+                    s.page = app::Page::View;
+                    scene_view(s, at);
                 }
             }),
             ("albums", |s| {
@@ -138,17 +157,17 @@ fn main() {
             // A few books picked, in the view and on their page.
             ("picking", |s| {
                 scene_view(s, 1);
-                let some: Vec<_> = s.shown.order.iter().step_by(2).take(5).map(|&i| s.library.items()[i].id).collect();
+                let some: Vec<_> = s.shown.order.iter().step_by(2).take(5).map(|&i| s.library.all()[i].id).collect();
                 some.into_iter().for_each(|id| s.toggle_pick(id));
             }),
             ("picking-rows", |s| {
                 s.edit_view(|v| v.layout = Layout::Table);
-                let some: Vec<_> = s.shown.order.iter().skip(2).take(4).map(|&i| s.library.items()[i].id).collect();
+                let some: Vec<_> = s.shown.order.iter().skip(2).take(4).map(|&i| s.library.all()[i].id).collect();
                 some.into_iter().for_each(|id| s.toggle_pick(id));
             }),
             ("picked", |s| {
                 scene_view(s, 1);
-                let some: Vec<_> = s.shown.order.iter().take(14).map(|&i| s.library.items()[i].id).collect();
+                let some: Vec<_> = s.shown.order.iter().take(14).map(|&i| s.library.all()[i].id).collect();
                 some.into_iter().for_each(|id| s.toggle_pick(id));
                 s.show_picked();
             }),

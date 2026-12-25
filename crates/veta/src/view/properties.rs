@@ -74,19 +74,30 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
     let cell = Cell::Value(id.clone());
     let from = match item.source(id.as_str()) {
         Some(Source::Edit) => "Edited here",
-        Some(Source::Online) => Service::of(item.item_type).map_or("Looked up", |s| match s {
-            Service::Tmdb => "From TMDB",
-            Service::MangaUpdates => "From MangaUpdates",
-            Service::OpenLibrary => "From Open Library",
-        }),
+        Some(Source::Online) => {
+            item.person.as_ref().and_then(|p| Some(p.numbers.first()?.0)).or(Service::of(item.item_type)).map_or(
+                "Looked up",
+                |s| match s {
+                    Service::Tmdb => "From TMDB",
+                    Service::MangaUpdates => "From MangaUpdates",
+                    Service::OpenLibrary => "From Open Library",
+                },
+            )
+        }
         Some(Source::File) => "From the file",
         Some(Source::Name) => "Guessed from the file's name",
         Some(Source::Parts) if item.is_series() => "From what's in it",
+        Some(Source::Parts) if item.person.is_some() => "From what names them",
         Some(Source::Parts) => "From its series",
         Some(Source::Computed) => "Worked out by Veta",
         _ => "Not set",
     };
-    let name = name_of(property, &format!("{} · {from}", property.kind.label()), p);
+    let detail = format!("{} · {from}", property.kind.label());
+    let name = match item.person.is_some() && id.as_str() == self::id::TITLE {
+        // Nobody has a title.
+        true => el().w(NAME_W).child(text("Name").font(BODY).color(p.tx3).pt(5.0).help(detail)),
+        false => name_of(property, &detail, p),
+    };
     let value = match editor.filter(|e| e.cell == cell) {
         Some(e) if property.kind == Kind::Notes => note_field(e, &cell, kit),
         Some(e) if property.kind == Kind::List => {
@@ -183,7 +194,10 @@ fn chips(item: &Item, id: &PropertyId, p: &Palette) -> El {
             .shrink()
             .min_w(0.0)
             .fill(fill)
-            .child(text(value.clone()).font(BODY).color(ink).wrap().shrink())
+            .child(match people::names_people(&id_of_menu) {
+                true => people::link(text(value.clone()).font(BODY).color(ink).wrap().shrink(), item.id, value),
+                false => text(value.clone()).font(BODY).color(ink).wrap().shrink(),
+            })
             .child(remove)
     };
     row().gap(4.0).flex_wrap().children(item.value(id.as_str()).texts().iter().enumerate().map(chip))
