@@ -40,6 +40,12 @@ impl Fingerprint {
     }
 }
 
+impl std::fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
 /// How a file looked: its size, when it last changed (nanoseconds since the Unix epoch) and its
 /// fingerprint.
 #[derive(Clone, Copy, Debug, PartialEq)]

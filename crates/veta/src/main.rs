@@ -11,6 +11,7 @@ mod icons;
 mod palette;
 mod player;
 mod prefs;
+mod reader;
 mod view;
 
 #[cfg(test)]
@@ -191,6 +192,31 @@ fn main() {
                 s.play(id, None);
                 s.seek(2538.0);
             }),
+            ("reading", |s| scene_reading(s, 0.31)),
+            ("reading-start", |s| scene_reading(s, 0.0)),
+            ("reading-contents", |s| {
+                scene_reading(s, 0.31);
+                s.reading.side = Some(app::reading::Side::Contents);
+            }),
+            ("reading-look", |s| {
+                scene_reading(s, 0.31);
+                s.panel = Some(Panel::Look);
+            }),
+            ("reading-search", |s| {
+                scene_reading(s, 0.31);
+                s.with_book(|r| {
+                    r.search.input = rune::TextEdit::new("window");
+                    r.start_search();
+                    while r.search_on() {}
+                    r.step_hit(true);
+                });
+                s.reading.side = Some(app::reading::Side::Search);
+            }),
+            ("reading-sepia", |s| {
+                scene_reading(s, 0.31);
+                s.prefs.look.paper = reader::Paper::Sepia;
+                s.prefs.look.facing = reader::Facing::One;
+            }),
             ("audiobook-left", |s| {
                 let mut books = s.library.items().iter().filter(|i| i.item_type == ItemType::Audiobook);
                 let Some(id) = books.next().map(|i| i.id) else { return };
@@ -284,6 +310,18 @@ fn scene_series(s: &mut App, item_type: ItemType) {
     if let Some(id) = series.next().map(|i| i.id) {
         s.show_item(id);
     }
+}
+
+/// Opens `VETA_BOOK`, or else the first book there is, so far in.
+fn scene_reading(s: &mut App, at: f64) {
+    let title = std::env::var("VETA_BOOK").unwrap_or_default().to_lowercase();
+    let is_it = |i: &&Item| i.title().to_lowercase().contains(&title) && s.readable(i).is_some();
+    let found = s.library.items().iter().find(is_it).map(|i| (i.id, s.readable(i)));
+    let Some((id, Some(file))) = found else { return };
+    if at > 0.0 {
+        let _ = s.library.set_place(veta_core::item::Place { file, at });
+    }
+    s.read(id);
 }
 
 fn init() -> App {

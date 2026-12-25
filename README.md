@@ -8,7 +8,8 @@ for music.
 Your files are only read, never moved, renamed or changed.
 
 **Status:** early. The app shows ebooks (EPUB), PDFs, comics and manga (CBZ), films, shows and other
-videos, and opens them in your usual apps. Albums and audiobooks play in Veta itself. See
+videos. EPUBs are read in Veta itself, and albums and audiobooks play in it. The rest opens in your
+usual apps. See
 [docs/design.md](docs/design.md) for the design, the decisions behind it and what's next.
 
 ## Run
@@ -29,6 +30,15 @@ cargo run --release -p veta
 - **Shows and comics** are one card each, with their episodes or volumes on their page. Mark what
   you've finished, and *Watch* or *Read* opens the next one. They're put together by their files'
   names, such as `Show S01E02` or `Manga v03`. Change an episode's or volume's *Series* to move it.
+- **Books** (EPUB) open here, on the page you left, one page or two side by side. After a few pages
+  they're *In progress* and on Home, and on the last page they're *Finished*.
+  - Turn pages with the arrow keys, Space, the wheel, or a press near an edge. The bar at the bottom
+    shows where chapters start; press it to go anywhere.
+  - T opens the contents and Ctrl+F searches the book. After following a link or the contents, Alt+←
+    leads back to where you were.
+  - *Aa* sets the size, typeface, spacing, width and paper, for every book. Ctrl+= and Ctrl+- change
+    the size.
+  - Drag to select text, or double-click a word, and copy it.
 - **Albums** are one card each, with their songs on their page, put together by their tags. They play
   here, without gaps between songs. Right-click an album or a song for *Play next* or *Play after*,
   which put it right after what's playing or at the end of the queue. If you have
@@ -112,3 +122,8 @@ This product uses the TMDB API but is not endorsed or certified by TMDB. Details
 ## Licence
 
 GPL-3.0-or-later.
+
+Books are laid out by a [fork](https://github.com/Narwhai/chapbook) of
+[Chapbook](https://github.com/ophymx/chapbook), which is MIT or Apache-2.0. The typeface that comes
+with Veta is [Literata](https://github.com/googlefonts/literata), under the
+[SIL Open Font License](crates/veta/assets/fonts/OFL.txt).

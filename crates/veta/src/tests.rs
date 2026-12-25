@@ -65,6 +65,14 @@ impl Window {
         }
     }
 
+    /// Lets what waits for a moment of quiet happen.
+    fn wait(&mut self) {
+        self.settle();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        self.rt.update(|s, tx| _ = poll(s, 0.0, tx));
+        self.settle();
+    }
+
     fn click(&mut self, key: &str) {
         let find = |w: &Window| w.rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
         if !(0.0..HEIGHT).contains(&find(self).1) {
@@ -1293,4 +1301,201 @@ fn the_queue_comes_back_paused() {
     w.rt.update(|s, _| s.remove_folder(root));
     w.settle();
     assert!(!w.has("player") && w.app().player.queue.is_none());
+}
+
+/// An EPUB of three chapters. The second has a note in the third.
+fn write_epub(path: &std::path::Path, title: &str) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    let page = |body: String| {
+        format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title></head><body>{body}</body></html>"#)
+    };
+    let paragraphs = |word: &str| -> String {
+        (0..60).map(|n| format!("<p>{word} {n}. {}</p>", format!("{word} and words. ").repeat(12))).collect()
+    };
+    let items: String =
+        (1..=3).map(|n| format!(r#"<item id="c{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>"#)).collect();
+    let spine: String = (1..=3).map(|n| format!(r#"<itemref idref="c{n}"/>"#)).collect();
+    let nav: String = ["One", "Two", "Three"]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| format!(r#"<li><a href="c{}.xhtml">Chapter {name}</a></li>"#, n + 1))
+        .collect();
+    let files = [
+        ("mimetype", "application/epub+zip".to_owned()),
+        (
+            "META-INF/container.xml",
+            r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+            <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                .to_owned(),
+        ),
+        (
+            "book.opf",
+            format!(
+                r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">x</dc:identifier>
+                <dc:title>{title}</dc:title><dc:language>en</dc:language></metadata>
+                <manifest><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>{items}
+                </manifest><spine>{spine}</spine></package>"#
+            ),
+        ),
+        (
+            "nav.xhtml",
+            format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                <nav epub:type="toc"><ol>{nav}</ol></nav></body></html>"#
+            ),
+        ),
+        ("c1.xhtml", page(format!("<h1>One</h1>{}", paragraphs("sand")))),
+        ("c2.xhtml", page(format!(r#"<p><a href="c3.xhtml#note">SEE THE NOTE</a></p>{}"#, paragraphs("water")))),
+        ("c3.xhtml", page(format!(r#"{}<p id="note">The note about melange.</p>"#, paragraphs("wind")))),
+    ];
+    for (name, text) in files {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn window_with_a_book() -> Window {
+    let mut w = Window::over(&["Alien (Ridley Scott, 1979).mkv"]);
+    write_epub(&w.dir.join("Dune.epub"), "Dune");
+    w.rt.update(|s, _| {
+        let found = veta_core::scan::scan(&s.library.known().unwrap(), |_, _, _| true).unwrap();
+        s.library.apply(found).unwrap();
+        s.library_changed();
+    });
+    w.settle();
+    w
+}
+
+#[test]
+fn a_book_is_read_here_and_goes_on_where_it_was_left() {
+    let mut w = window_with_a_book();
+    let part = |w: &Window| w.app().reading.open.as_ref().expect("no book is open").progress();
+    let chapter = |w: &Window| w.app().reading.open.as_ref().and_then(|r| r.heading);
+    w.open_item("Dune");
+    w.click("item-open");
+    let dune = w.item("Dune").id;
+    assert_eq!(w.app().page, Page::Reading(dune));
+    assert!(w.has("reader-pages") && w.has("sheet1") && !w.has("library-tab"), "it has the window to itself");
+    assert_eq!((part(&w) < 0.01, chapter(&w)), (true, Some(0)));
+    assert!(w.item("Dune").opened.is_some());
+
+    // A look isn't reading it yet, and a few pages are.
+    w.key(Key::Right);
+    let second = part(&w);
+    assert!(second > 0.0 && w.item("Dune").place.is_none());
+    w.key(Key::Left);
+    assert!(part(&w) < second);
+    for _ in 0..3 {
+        w.key(Key::Text(" ".into()));
+    }
+    let left = part(&w);
+    assert_eq!(w.item("Dune").value(id::STATUS), &Value::Text("In progress".into()));
+    assert!(w.item("Dune").place.is_some_and(|p| (p.at - left).abs() < 1e-9));
+    w.key(Key::Escape);
+    assert_eq!(w.app().page, Page::Item(dune), "Escape goes back to where it was opened from");
+    assert!(w.app().reading.open.is_none());
+    w.click("item-open");
+    assert!((part(&w) - left).abs() < 1e-9, "{} and {left}", part(&w));
+
+    // Through the contents, with a way back.
+    w.key(Key::Text("t".into()));
+    w.click("heading1");
+    assert_eq!((chapter(&w), w.has("contents"), w.has("reader-return")), (Some(1), false, true));
+    // The link is the first thing in the chapter.
+    let sheet = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sheet0")).unwrap().rect;
+    let (x, y) = (sheet[0] + 60.0, sheet[1] + 58.0);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.settle();
+    assert_eq!(chapter(&w), Some(2), "the note is in the third chapter");
+    w.key_with(Mods { alt: true, ..Mods::default() }, Key::Left);
+    assert_eq!(chapter(&w), Some(1));
+    w.click("reader-return");
+    assert!((part(&w) - left).abs() < 1e-9 && !w.has("reader-return"));
+
+    // A look at the end isn't having read it, but turning to it is.
+    w.key_with(Mods::CMD, Key::End);
+    assert_eq!(part(&w), 1.0);
+    assert_eq!(w.item("Dune").value(id::STATUS), &Value::Text("In progress".into()));
+    w.key(Key::Left);
+    w.key(Key::Right);
+    assert_eq!(w.item("Dune").value(id::STATUS), &Value::Text("Finished".into()));
+    assert!(w.item("Dune").place.is_none());
+    w.key(Key::Escape);
+    assert!(w.item("Dune").place.is_none(), "leaving it there isn't a place to come back to");
+}
+
+#[test]
+fn a_book_is_searched_and_its_text_copied() {
+    let mut w = window_with_a_book();
+    let dune = w.item("Dune").id;
+    w.rt.update(|s, _| s.read(dune));
+    w.settle();
+    w.key_with(Mods::CMD, Key::Command('f'));
+    w.type_text("melange");
+    w.wait();
+    let hits = |w: &Window| w.app().reading.open.as_ref().unwrap().search.hits.len();
+    assert_eq!(hits(&w), 1);
+    w.key(Key::Enter);
+    let reader = |w: &Window| w.app().reading.open.as_ref().unwrap().selected();
+    assert_eq!(reader(&w).as_deref(), Some("melange"));
+    assert!(w.has("selected-text"));
+    w.key(Key::Escape);
+    assert!(!w.has("book-find"));
+
+    // Pressed twice, a word is selected, and dragging takes more.
+    w.key_with(Mods::CMD, Key::Home);
+    w.wait();
+    let sheet = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sheet0")).unwrap().rect;
+    let (mut x, y) = (sheet[0] + sheet[2] / 2.0, sheet[1] + 240.0);
+    while reader(&w).is_none() && x < sheet[0] + sheet[2] {
+        // The first can be between two words.
+        x += 9.0;
+        for _ in 0..2 {
+            w.rt.pointer_down(x, y);
+            w.rt.pointer_up(x, y);
+        }
+        w.settle();
+    }
+    assert!(reader(&w).is_some_and(|word| "sand and words".contains(word.as_str())), "{:?}", reader(&w));
+    w.rt.pointer_move(x, y);
+    w.settle();
+    w.rt.pointer_down(x, y);
+    w.settle();
+    w.rt.pointer_move(x + 40.0, y + 60.0);
+    w.settle();
+    w.rt.pointer_up(x + 40.0, y + 60.0);
+    w.settle();
+    assert!(reader(&w).is_some_and(|text| text.len() > 60));
+    w.key(Key::Escape);
+    assert!(reader(&w).is_none() && w.app().page == Page::Reading(dune));
+}
+
+#[test]
+fn pages_look_as_they_are_set_to() {
+    let mut w = window_with_a_book();
+    let dune = w.item("Dune").id;
+    w.rt.update(|s, _| s.read(dune));
+    w.settle();
+    let left = |w: &Window| w.app().reading.open.as_ref().unwrap().pages_left().unwrap();
+    let before = left(&w);
+    w.key_with(Mods::CMD, Key::Command('='));
+    w.key_with(Mods::CMD, Key::Command('='));
+    assert!(left(&w) > before && w.app().prefs.look.size > 1.2);
+    w.click("look");
+    w.click("pages-shown-one");
+    assert!(!w.has("sheet1"));
+    w.click("paper-sepia");
+    assert_eq!(w.app().prefs.look.paper, crate::reader::Paper::Sepia);
+    w.click("look-reset");
+    assert_eq!((left(&w), w.has("sheet1")), (before, true));
+    // One page fits a narrow window.
+    w.key(Key::Escape);
+    w.rt.set_viewport((800.0, HEIGHT), 1.0);
+    w.wait();
+    assert!(w.has("sheet0") && !w.has("sheet1"));
 }

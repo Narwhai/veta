@@ -14,7 +14,7 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 - `crates/veta`: the app, built with Rune. `app` is its state and everything that changes it, `view`
   draws it, `art` loads covers, posters and stills. `app/home.rs` works out what Home shows,
   `graph/` is the Graph tab's model and layout, `player/` the sound and the queue, which
-  `app/playing.rs` drives,
+  `app/playing.rs` drives, `reader.rs` a book that's open, which `app/reading.rs` drives,
   `app/picking.rs` is about changing several things at once, and `app/managing.rs` about a property's
   own page. The
   look and many controls come from Peri (`~/Repos/peri`).
@@ -31,6 +31,12 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 - Scans never touch the database; `Library::apply` does, in one transaction.
 - A schema change is a new migration step in `library/schema.rs`, with a test that opens the old one.
 - When reading a file gives something new, raise `extract::VERSION` so files are read again.
+
+## Books
+
+They're laid out by our fork of Chapbook (`~/Repos/chapbook`, branch `veta`), pinned by commit in
+`crates/veta/Cargo.toml`. To work on both, point that at the folder with `path = ` and put the new
+commit back once it's pushed. Its own tests are `cargo test -p chapbook-layout -p chapbook-reader`.
 
 ## Checks
 

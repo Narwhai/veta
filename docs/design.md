@@ -287,7 +287,7 @@ to an AI.
 There are three tabs, Home, Library and Graph. A page belongs to the tab it was opened from
 and goes back there; the sidebar of views is the Library's alone. Settings are in neither.
 
-Veta hands files to other apps, so it can't know what was watched or read. It keeps the time of each
+What Veta hands to other apps, it can't know was watched or read. It keeps the time of each
 opening in `openings`, which nothing could work out later, and leaves the status to people. *Pick
 something* offers what has no status or is planned, and was never opened.
 
@@ -306,33 +306,45 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. The EPUB reader, below. Then comics, PDF and video.
+1. Highlights and notes in books. Then reading comics and PDFs, and watching films.
 2. Calibre import.
 3. Covers and details for games. libretro has covers on GitHub and needs no key; IGDB knows more, but
    each person would need a key of their own.
 4. For what plays: media keys (MPRIS on Linux), scrobbling to Last.fm, the chapters inside an `.m4b`,
    and faster speech at the same pitch, which rodio can't do.
 
-A reader keeps its place, status and progress as the player does. A place in a book also needs the text
-around it, so it survives a changed file. Highlights get their own table, so views can list them.
 
 ## The EPUB reader
 
-Rune has no HTML or CSS engine, and can't host a webview on Linux. GPUI is no better off. So pages
-come from a fork of Chapbook (`~/Repos/chapbook`, github.com/Narwhai/chapbook, MIT or Apache-2.0),
-which lays them out and hands over an image or drawing instructions.
+Rune has no HTML or CSS engine, and can't host a webview on Linux. So pages come from our fork of
+Chapbook (github.com/Narwhai/chapbook, branch `veta`, MIT or Apache-2.0). It styles a chapter with
+Firefox's CSS engine, breaks it into pages, and paints one into an image. `reader.rs` holds a session
+of it and decides how large pages are and how they look; `app/reading.rs` turns them, keeps the place
+and handles links; `view/reader.rs` draws what's around them.
 
-It was tried on 76 books against Chrome in December 2026: none crashed, a book opened in about 85 ms
-and a page turned in 4. Two bugs found are fixed in the fork, on its `veta` bookmark: self-closing
-tags swallowing a chapter, and only the first face of a font family loading. Still to fix there, with
-how many of the 76 books have it:
+- **Which book is open follows from the page that's shown** (`Page::Reading`). Every way to it opens
+  the book and every way from it keeps the place, without each having to remember to.
+- **Size** scales everything, by laying out a smaller page and painting it larger. A book that gives
+  its sizes in points or pixels follows too.
+- **A place** has the words around it as well as the count of characters, so it's found again in
+  another edition. In `places`, `at` is how much of the book is behind it and `words` the rest. It's
+  kept from the third page turned on: fewer are only a look.
+- **Speed**, over 78 books: a book opens in 50 ms, nine in ten chapters lay out in under 60 ms and the
+  slowest in 400, and a page paints in 1 or 2. The next chapter is laid out while a page is read, so
+  this all happens in the window's own thread.
+- **Fonts:** a book's own come first. Where it asks for one that isn't installed, the next in its list
+  is taken, and Literata, which comes with Veta, stands in for "serif". What a system calls its serif
+  can't be trusted: here it was a symbol font.
 
-- superscripts are flattened, so N² reads "N2" (23)
-- drop caps are wrong or missing (about 18)
-- small caps are ignored (17)
-- narrow table columns break words, and symbols in some equations are garbled
-- images chosen by a media query, such as some chapter headings, don't show
-- fonts named by a book but not installed fall back to sans-serif; choose the default faces ourselves
+The fork was compared with Chrome on those 78 books, and every one of their 33 million characters is on
+a page, none of them past its edge. What it adds to Chapbook: superscripts, small capitals, case,
+first letters, hanging indents, list markers, block and image sizes, images and formulas inside a
+line, floats that shrink to fit, and margins at the start of a chapter. Still missing there:
 
-MuPDF is the fallback: it lost no text, but is AGPL and has weaker layout. Rune's own paragraph
-justification (`rune-justify`) could replace Chapbook's once the gaps are closed.
+- borders and backgrounds on inline text, `position`, and background images
+- a table row taller than what's left of the page moves to the next one whole
+- hyphenation in other languages than English
+- vertical text
+
+Next for reading: highlights and notes, in a table of their own so views can list them, and footnotes
+in a popover instead of a jump.

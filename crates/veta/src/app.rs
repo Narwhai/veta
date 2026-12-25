@@ -10,6 +10,7 @@ mod merging;
 mod people;
 mod picking;
 pub mod playing;
+pub mod reading;
 pub mod series;
 
 use std::cell::RefCell;
@@ -39,6 +40,7 @@ pub use managing::Manager;
 pub use merging::Merger;
 pub use picking::Shared;
 use playing::Player;
+use reading::Reading;
 
 /// How long after the last change a view is saved. Dragging a slider or typing a filter changes
 /// it many times a second.
@@ -76,6 +78,8 @@ pub enum Page {
     /// The active view.
     View,
     Item(ItemId),
+    /// A book, open.
+    Reading(ItemId),
     /// Who had a part in what.
     Graph,
     /// Everything with something in common.
@@ -120,6 +124,10 @@ pub enum Panel {
     Sort,
     Group,
     Columns,
+    /// How a book's pages look.
+    Look,
+    /// What else can be done with the open book.
+    Book,
 }
 
 /// Right-click menus.
@@ -230,6 +238,7 @@ pub struct App {
     pub home: home::Home,
     pub graph: Graph,
     pub player: Player,
+    pub reading: Reading,
     /// What comes next in the series that's open.
     pub next_part: Option<ItemId>,
     /// Whether something else looks like what's open.
@@ -313,6 +322,7 @@ impl App {
             home: home::Home::new(),
             graph,
             player,
+            reading: Reading::default(),
             next_part: None,
             has_copies: false,
             toggled_seasons: Vec::new(),
@@ -657,7 +667,7 @@ impl App {
         (0..self.views.len()).for_each(|i| self.count(i));
         let library = &self.library;
         let is_there = |page: &Page| match page {
-            Page::Item(id) => library.item(*id).is_some(),
+            Page::Item(id) | Page::Reading(id) => library.item(*id).is_some(),
             Page::Property(id) => library.catalog().get(id).is_some(),
             _ => true,
         };
@@ -899,12 +909,15 @@ impl App {
 
     // Items
 
-    /// Opens an item's file in the system's app for it, or plays it here if it's heard. A series
-    /// opens what's next in it.
+    /// Reads or plays an item here if Veta can, and opens its file in the system's app otherwise. A
+    /// series opens what's next in it.
     pub fn open(&mut self, id: ItemId) {
         let id = self.file_item(id);
         if self.library.item(id).is_some_and(|i| self.plays(i)) {
             return self.play_or_pause(id);
+        }
+        if self.library.item(id).is_some_and(|i| self.readable(i).is_some()) {
+            return self.read(id);
         }
         if let Some(path) = self.main_path(id) {
             self.open_file(id, &path);
@@ -1060,6 +1073,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= s.drain_people();
     changed |= s.poll_graph(now, tx);
     changed |= s.poll_player(tx);
+    changed |= s.poll_reader(tx);
     changed |= s.art.as_ref().is_some_and(Art::drain);
     match s.unsaved_since.map(|at| SAVE_AFTER.saturating_sub(at.elapsed())) {
         Some(Duration::ZERO) => s.save_views(),
@@ -1082,6 +1096,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 pub fn on_close(s: &mut App, _tx: &mut Tx) {
     s.save_key();
     s.put_away();
+    s.close_book();
     s.close_editor();
     s.close_panel();
 }

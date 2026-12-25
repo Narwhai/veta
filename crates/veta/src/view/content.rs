@@ -169,6 +169,7 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
     let (glyph, word) = match s.plays(item) {
         true if s.is_playing(id) => (&icons::PAUSE, "Pause"),
         true => (&icons::PLAY, "Play"),
+        false if s.readable(item).is_some() => (&icons::BOOK, "Read"),
         false => (&icons::OPEN, "Open"),
     };
     let words = if is_listed { search_words(s) } else { Vec::new() };

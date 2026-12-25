@@ -499,10 +499,28 @@ impl Library {
 
     /// Keeps how far someone got in something, in place of where they were in it before.
     pub fn set_place(&mut self, place: Place) -> Result<()> {
+        self.keep_place(place, None)
+    }
+
+    /// The same in a book that's read, with what its reader finds the words by.
+    pub fn set_place_in_text(&mut self, place: Place, words: &str) -> Result<()> {
+        self.keep_place(place, Some(words))
+    }
+
+    /// What was kept with a file's place, for finding the words again.
+    pub fn words_at_place(&self, file: FileId) -> Result<Option<String>> {
+        let words = self.db.query_row("SELECT words FROM places WHERE file = ?", [file.0], |r| r.get(0));
+        Ok(words.optional()?.flatten())
+    }
+
+    fn keep_place(&mut self, place: Place, words: Option<&str>) -> Result<()> {
         let item = self.file(place.file).ok_or("Unknown file")?.0.id;
         let tx = self.begin()?;
         forget_place(&tx, item)?;
-        tx.execute("INSERT INTO places(file, at, saved) VALUES (?,?,?)", params![place.file.0, place.at, unix_now()])?;
+        tx.execute(
+            "INSERT INTO places(file, at, saved, words) VALUES (?,?,?,?)",
+            params![place.file.0, place.at, unix_now(), words],
+        )?;
         tx.commit()?;
         self.refresh(item)
     }

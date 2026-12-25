@@ -497,7 +497,7 @@ impl App {
         }
     }
 
-    fn finish_book(&mut self, id: ItemId) {
+    pub(super) fn finish_book(&mut self, id: ItemId) {
         self.keep(|l| l.forget_place(id));
         let Some(item) = self.library.item(id).filter(|i| !has_status(i, FINISHED)) else { return };
         let text = format!("You finished “{}”.", item.title());

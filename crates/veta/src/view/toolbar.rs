@@ -133,6 +133,8 @@ fn panel_key(panel: Panel) -> &'static str {
         Panel::Sort => "sort",
         Panel::Group => "group",
         Panel::Columns => "columns",
+        Panel::Look => "look",
+        Panel::Book => "reader-more",
     }
 }
 
@@ -173,7 +175,14 @@ fn tool_label(label: String, ink: Color) -> El {
 }
 
 /// A button that opens `panel` under it. Selects in the body put their lists in a layer above it.
-fn opener(s: &App, kit: &Kit, layer: &mut Vec<El>, panel: Panel, button: El, body: &dyn Fn(&mut Vec<El>) -> El) -> El {
+pub fn opener(
+    s: &App,
+    kit: &Kit,
+    layer: &mut Vec<El>,
+    panel: Panel,
+    button: El,
+    body: &dyn Fn(&mut Vec<El>) -> El,
+) -> El {
     let open = s.panel == Some(panel);
     if open {
         let anchor = panel_key(panel);

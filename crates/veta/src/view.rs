@@ -14,6 +14,7 @@ mod people;
 mod picking;
 mod player;
 mod properties;
+mod reader;
 mod series;
 mod settings;
 mod sidebar;
@@ -57,6 +58,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let page = match (&s.page, s.open_item()) {
         (Page::Item(_), Some(found)) => item::page(s, found, &p, &kit, &mut layer),
+        (Page::Reading(id), _) => match s.library.item(*id) {
+            Some(book) => reader::page(s, book, &p, &kit, &mut layer),
+            None => el(),
+        },
         (Page::Settings, _) => settings::page(s, &p, &kit),
         (Page::Home, _) => home::page(s, &p, cx),
         (Page::Graph, _) => graph::page(s, &p, &kit, &mut layer),
@@ -74,7 +79,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .child(content::content(s, &p, cx))
             .children(picking::bar(s, &p)),
     };
-    let sidebar = (s.tab() == Some(Tab::Library)).then(|| sidebar::sidebar(s, &p, &kit));
+    let is_reading = matches!(s.page, Page::Reading(_));
+    let sidebar = (s.tab() == Some(Tab::Library) && !is_reading).then(|| sidebar::sidebar(s, &p, &kit));
     let below = row()
         .w_full()
         .grow(1.0)
@@ -87,7 +93,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(p.bg)
-        .child(header::header(s, &p))
+        // A book has the window to itself.
+        .children((!is_reading).then(|| header::header(s, &p)))
         .child(below)
         .children(player::bar(s, &p))
         // The mouse's back button, anywhere a control doesn't take it.
@@ -354,7 +361,7 @@ fn back_button(s: &App, p: &Palette) -> El {
         Some(Page::Picked) => format!("{} items", s.picked.len()),
         Some(Page::Property(id)) => s.library.catalog().get(id).map_or("Back", |p| &p.name).to_owned(),
         Some(Page::Shelf(shelf)) => shelf.title(),
-        Some(Page::Item(id)) => s.library.item(*id).map_or("Back", Item::title).to_owned(),
+        Some(Page::Item(id) | Page::Reading(id)) => s.library.item(*id).map_or("Back", Item::title).to_owned(),
         Some(Page::View) | None => s.view().name.clone(),
     };
     row()

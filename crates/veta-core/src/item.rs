@@ -42,11 +42,11 @@ impl std::fmt::Display for ItemId {
 #[serde(transparent)]
 pub struct FileId(pub(crate) i64);
 
-/// How far someone got in something that's heard.
+/// How far someone got in something.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub file: FileId,
-    /// Seconds into that file.
+    /// Seconds into that file, or how much of it has been read, from 0 to 1.
     pub at: f64,
 }
 
@@ -412,6 +412,11 @@ impl Item {
         heard(played(self.item_type, &self.files), place)
     }
 
+    /// How much of it is behind someone, from 0 to 1.
+    pub fn progress(&self) -> Option<f64> {
+        progress(self.item_type, &self.files, self.place?)
+    }
+
     /// The file to open and to take artwork from: the first that was there at the last scan.
     pub fn main_file(&self) -> Option<&File> {
         self.files.iter().find(|f| f.missing_since.is_none()).or(self.files.first())
@@ -481,6 +486,14 @@ fn heard<'a>(played: impl Iterator<Item = &'a File>, place: Place) -> Option<(f6
     Some((behind?.min(all), all))
 }
 
+fn progress(item_type: ItemType, files: &[File], place: Place) -> Option<f64> {
+    if item_type.is_read() {
+        return Some(place.at.clamp(0.0, 1.0));
+    }
+    let (behind, all) = heard(played(item_type, files), place)?;
+    (all > 0.0).then_some(behind / all)
+}
+
 fn computed(files: &[File], parts: &Parts) -> Metadata {
     let mut out = Metadata::new();
     let mut set = |id: &str, stored: Vec<String>| {
@@ -510,9 +523,8 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
         let seconds: f64 = tracks(files).filter_map(|f| f.seconds).sum();
         set(id::DURATION, (seconds > 0.0).then(|| seconds.to_string()).into_iter().collect());
     }
-    let heard = parts.place.and_then(|place| heard(played(parts.item_type, files), place));
-    let percent = heard.filter(|(_, all)| *all > 0.0).map(|(behind, all)| (100.0 * behind / all).floor());
-    set(id::PROGRESS, percent.map(|p| p.to_string()).into_iter().collect());
+    let part = parts.place.and_then(|place| progress(parts.item_type, files, place));
+    set(id::PROGRESS, part.map(|p| (100.0 * p).floor().to_string()).into_iter().collect());
     if Work::of(parts.item_type).is_some() {
         set(id::MATCH, vec![parts.matched.label().into()]);
     }

@@ -135,6 +135,17 @@ pub static GRIP: Icon = Icon {
     body: r#"<circle cx="9" cy="5.5" r="1.7" fill="currentColor"/><circle cx="9" cy="12" r="1.7" fill="currentColor"/><circle cx="9" cy="18.5" r="1.7" fill="currentColor"/><circle cx="15" cy="5.5" r="1.7" fill="currentColor"/><circle cx="15" cy="12" r="1.7" fill="currentColor"/><circle cx="15" cy="18.5" r="1.7" fill="currentColor"/>"#,
 };
 
+line_icon!(COPY, "v-copy", "M8 8 H20 V20 H8 Z", "M16 8 V4 H4 V16 H8");
+line_icon!(MORE, "v-more", "M5 12 V12.1", "M12 12 V12.1", "M19 12 V12.1");
+line_icon!(
+    LETTERS,
+    "v-letters",
+    "M2.5 18 L7.8 6 L13 18",
+    "M4.4 14 H11.2",
+    "M21 10.8 V18",
+    "M21 14.4 A3 3.5 0 1 0 21 14.5"
+);
+
 // The player's.
 pub static PLAY: Icon = Icon {
     name: "v-play",

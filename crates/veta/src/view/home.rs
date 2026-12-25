@@ -69,10 +69,12 @@ fn cards(s: &App, strip: Strip, inner: f32, p: &Palette) -> Option<El> {
         // Where someone is in a series says more here than who made it.
         let next = s.library.next_in(item).filter(|_| strip == Strip::Continued);
         let next = next.and_then(|i| i.label()).map(|label| format!("Next: {label}"));
-        let left = item
-            .place
-            .and_then(|place| item.heard(place))
-            .map(|(behind, all)| format!("{} left", Kind::Duration.display(&Value::Number((all - behind).floor()))));
+        let left = match item.item_type.is_read() {
+            true => item.progress().map(|part| format!("{}% read", (part * 100.0).floor())),
+            false => item.place.and_then(|place| item.heard(place)).map(|(behind, all)| {
+                format!("{} left", Kind::Duration.display(&Value::Number((all - behind).floor())))
+            }),
+        };
         card(
             s,
             format!("{key}-{}", item.id),

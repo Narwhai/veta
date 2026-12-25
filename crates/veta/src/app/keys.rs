@@ -17,6 +17,9 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if matches!(s.page, Page::Reading(_)) && s.reader_key(ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape {
         match s.page {
             _ if s.shows_queue() && !s.prefs.is_queue_pinned => s.toggle_queue(),

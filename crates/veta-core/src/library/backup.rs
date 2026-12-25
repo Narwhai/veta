@@ -94,7 +94,8 @@ impl Library {
                     "opened": item.opened.map(|at| PartialDate::local(at).to_string()),
                     "place": item.place.and_then(|p| {
                         let file = item.files.iter().find(|f| f.id == p.file)?;
-                        Some(json!({ "file": file.path.to_string_lossy(), "seconds": p.at }))
+                        let unit = if item.item_type.is_read() { "part" } else { "seconds" };
+                        Some(json!({ "file": file.path.to_string_lossy(), unit: p.at }))
                     }),
                     "files": item.files.iter().map(|f| f.path.to_string_lossy()).collect::<Vec<_>>(),
                     "values": values,

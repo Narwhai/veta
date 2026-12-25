@@ -55,6 +55,7 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
             };
             let plays = s.plays(found);
             let word = match () {
+                _ if s.readable(found).is_some() => "Read",
                 _ if !plays => "Open",
                 _ if s.is_playing(id) => "Pause",
                 _ => "Play",
@@ -67,7 +68,8 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                     .item(item("Play after", move |s, _| s.queue_up(id, None, false)));
             }
             if found.place.is_some() {
-                built = built.item(item("Play from the start", move |s, _| s.play_again(id)));
+                let word = if plays { "Play from the start" } else { "Read from the start" };
+                built = built.item(item(word, move |s, _| if plays { s.play_again(id) } else { s.read_again(id) }));
             }
             if found.item_type == ItemType::Album && s.peri.is_some() {
                 built = built.item(item("Open in Peri", move |s, _| s.open_in_peri(id)).disabled(gone));

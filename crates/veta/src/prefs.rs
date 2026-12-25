@@ -9,6 +9,7 @@ use veta_core::query::ViewId;
 use crate::app::Tab;
 use crate::app::graph::Saved;
 use crate::palette::{Appearance, Theme};
+use crate::reader::Look;
 
 /// How wide cards aim to be in a grid that hasn't its own size, in points.
 pub const CARD_SIZE: f32 = 168.0;
@@ -24,6 +25,8 @@ pub struct Prefs {
     asked: [Option<bool>; 3],
     /// Which title films go by.
     pub titles: Titles,
+    /// How books look when they're read.
+    pub look: Look,
     /// How loud, from 0 to 1.
     pub volume: f32,
     /// Whether the queue shows beside the page and not over it.
@@ -70,6 +73,7 @@ impl Prefs {
             appearance: appearance.unwrap_or_default(),
             view,
             asked,
+            look: text("look").and_then(|look| serde_json::from_str(&look).ok()).unwrap_or_default(),
             volume: volume.unwrap_or(0.8),
             is_queue_pinned,
             graph,
@@ -101,6 +105,7 @@ impl Prefs {
         entries.extend(self.people.then(|| ("people", "welcomed".to_owned())));
         entries.push(("graph", self.graph.line()));
         entries.push(("volume", self.volume.to_string()));
+        entries.extend(serde_json::to_string(&self.look).ok().map(|look| ("look", look)));
         entries.push(("queue", if self.is_queue_pinned { "pinned" } else { "floating" }.to_owned()));
         entries.push(("tmdb_key", self.tmdb_key.clone()));
         for (key, value) in entries {

@@ -406,7 +406,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&library), ["One", "Two"]);
     let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
-    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-6")).expect("a copy");
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-7")).expect("a copy");
     let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
 
@@ -614,6 +614,25 @@ fn a_book_is_heard_from_where_it_was_left() {
     let item = book(&library).id;
     library.forget_place(item).unwrap();
     assert!(book(&library).place.is_none() && book(&library).value(id::PROGRESS).is_none());
+}
+
+#[test]
+fn a_book_is_read_on_from_its_words() {
+    let place = Place::new();
+    place.book("books/Dune.epub", "Dune", "Frank Herbert", "");
+    let mut library = place.library();
+    let file = library.items()[0].files[0].id;
+    assert_eq!(library.words_at_place(file).unwrap(), None);
+    let at = crate::item::Place { file, at: 0.387 };
+    library.set_place_in_text(at, r#"{"spine":4}"#).unwrap();
+    let library = {
+        drop(library);
+        place.open()
+    };
+    let book = &library.items()[0];
+    assert_eq!((book.place, book.progress()), (Some(at), Some(0.387)));
+    assert_eq!(book.value(id::PROGRESS), &Value::Number(38.0));
+    assert_eq!(library.words_at_place(file).unwrap().as_deref(), Some(r#"{"spine":4}"#));
 }
 
 fn comic(place: &Place, path: &str, pages: usize) {

@@ -9,7 +9,7 @@ use super::{Error, Result, films, unix_now, write_view};
 use crate::property::ItemType;
 use crate::query::View;
 
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 pub(super) const V1: &str = "
 -- A removed folder stays, inactive, with its files: nothing typed is lost with it.
@@ -98,6 +98,12 @@ CREATE TABLE places (
 );
 PRAGMA user_version = 6;";
 
+const V7: &str = "
+-- In a book that's read, `at` is how much of it, from 0 to 1, and this is what the reader finds the
+-- very words by. Nothing else looks into it.
+ALTER TABLE places ADD COLUMN words TEXT;
+PRAGMA user_version = 7;";
+
 /// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
 /// back for the JSON copy that goes with it.
 pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
@@ -121,7 +127,7 @@ pub(super) fn prepare(db: &mut Connection) -> Result<()> {
     if version > VERSION {
         return Err("This library needs a newer version of Veta.".into());
     }
-    for step in [V1, V2, V3, V4, V5, V6].iter().skip(version as usize) {
+    for step in [V1, V2, V3, V4, V5, V6, V7].iter().skip(version as usize) {
         tx.execute_batch(step)?;
     }
     if version == 0 {
