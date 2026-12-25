@@ -136,7 +136,7 @@ impl Work {
             ItemType::Movie => Some(Work::Film),
             ItemType::Show => Some(Work::Show),
             ItemType::Comic => Some(Work::Comic),
-            ItemType::Book => Some(Work::Book),
+            ItemType::Book | ItemType::Audiobook => Some(Work::Book),
             _ => None,
         }
     }
@@ -526,7 +526,8 @@ pub fn look_up_all(
     heard: impl Fn(Lookup, Answer) -> bool + Sync,
 ) -> Result<(), Trouble> {
     let known: Vec<Lookup> = items.into_iter().filter(|i| online.knows(i.kind)).collect();
-    let (books, others): (Vec<Lookup>, Vec<Lookup>) = known.into_iter().partition(|i| i.kind == ItemType::Book);
+    let (books, others): (Vec<Lookup>, Vec<Lookup>) =
+        known.into_iter().partition(|i| Work::of(i.kind) == Some(Work::Book));
     let (comics, films): (Vec<Lookup>, Vec<Lookup>) = others.into_iter().partition(|i| i.kind == ItemType::Comic);
     // One that's away doesn't keep the others from going on.
     let ended = std::thread::scope(|scope| {

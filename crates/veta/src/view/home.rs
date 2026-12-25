@@ -5,6 +5,7 @@ use rune::{GrowthSpec, ScrollPos, ScrollSpec};
 
 use super::content::{Look, card};
 use super::*;
+use crate::app::Shape;
 use crate::app::home::{Shelf, Strip, Top};
 
 const PAD: f32 = 28.0;
@@ -98,6 +99,8 @@ fn picks(s: &App, inner: f32, p: &Palette) -> Option<El> {
         ItemType::Book => "Books",
         ItemType::Show => "Shows",
         ItemType::Comic => "Comics",
+        ItemType::Album => "Albums",
+        ItemType::Audiobook => "Audiobooks",
         _ => "Movies",
     };
     let options: Vec<_> = s.home.pickable.iter().map(|&t| (t.code(), label(t), None)).collect();
@@ -224,6 +227,8 @@ pub fn shelf_page(s: &App, shelf: &Shelf, p: &Palette, cx: &mut Cx<App>) -> El {
     );
     let inner = cx.layout_with("shelf", |r| (r[2] / 4.0).round() * 4.0).unwrap_or(1180.0) - 2.0 * PAD;
     let columns = (((inner + CARD_GAP) / (CARD_W + 20.0 + CARD_GAP)).round() as usize).max(1);
+    let is_music = !items.is_empty() && items.iter().all(|&n| s.library.items()[n].item_type.is_heard());
+    let ratio = if is_music { Shape::Square } else { Shape::Portrait }.ratio();
     let width = (inner - CARD_GAP * (columns - 1) as f32) / columns as f32;
     let p = *p;
     let count = items.len().div_ceil(columns);
@@ -235,14 +240,14 @@ pub fn shelf_page(s: &App, shelf: &Shelf, p: &Palette, cx: &mut Cx<App>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows(
             count,
-            width / PORTRAIT + 80.0,
+            width / ratio + 80.0,
             |_: &App, n| format!("shelf-row{n}").into(),
             move |s: &App, n| {
                 let line = &items[(n * columns).min(items.len())..((n + 1) * columns).min(items.len())];
                 let cards = line
                     .iter()
                     .filter_map(|&n| s.library.items().get(n))
-                    .map(|item| card(s, format!("shelf-{}", item.id), item, look(width, None), &p));
+                    .map(|item| card(s, format!("shelf-{}", item.id), item, Look { ratio, ..look(width, None) }, &p));
                 row()
                     .key(format!("shelf-row{n}"))
                     .w_full()

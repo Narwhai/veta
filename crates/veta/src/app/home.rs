@@ -162,10 +162,9 @@ impl Home {
             let status = i.value(id::STATUS);
             (status.is_none() || has_status(i, PLANNED)) && i.opened.is_none() && library.is_available(i)
         };
-        self.pickable = [ItemType::Movie, ItemType::Show, ItemType::Book, ItemType::Comic]
-            .into_iter()
-            .filter(|t| items.iter().any(|i| i.item_type == *t && is_new(i)))
-            .collect();
+        let offered =
+            [ItemType::Movie, ItemType::Show, ItemType::Book, ItemType::Comic, ItemType::Album, ItemType::Audiobook];
+        self.pickable = offered.into_iter().filter(|t| items.iter().any(|i| i.item_type == *t && is_new(i))).collect();
         if let Some(first) = self.pickable.first().filter(|_| !self.pickable.contains(&self.pick)) {
             self.pick = *first;
         }
@@ -207,7 +206,8 @@ fn counted(items: &[Item], property: &str) -> Vec<(String, usize)> {
 
 fn totals(items: &[Item]) -> Vec<(&'static str, String)> {
     let of = |t: ItemType| items.iter().filter(|i| i.item_type == t).count();
-    let seconds: f64 = items.iter().filter_map(|i| i.main_file()?.seconds).sum();
+    let is_watched = |i: &&Item| !i.item_type.is_heard();
+    let seconds: f64 = items.iter().filter(is_watched).filter_map(|i| i.main_file()?.seconds).sum();
     let finished = items.iter().filter(|i| i.parent.is_none() && has_status(i, FINISHED)).count();
     let figures = [
         ("Movies", of(ItemType::Movie)),
@@ -216,9 +216,12 @@ fn totals(items: &[Item]) -> Vec<(&'static str, String)> {
         ("Books", of(ItemType::Book)),
         ("Comics", of(ItemType::Comic)),
         ("Documents", of(ItemType::Document)),
+        ("Albums", of(ItemType::Album)),
+        ("Audiobooks", of(ItemType::Audiobook)),
         ("Hours to watch", (seconds / 3600.0).round() as usize),
         ("Directors", counted(items, id::DIRECTOR).len()),
         ("Authors", counted(items, id::AUTHOR).len()),
+        ("Artists", counted(items, id::ARTIST).len()),
         ("Finished", finished),
     ];
     figures.into_iter().filter(|(_, n)| *n > 0).map(|(label, n)| (label, n.to_string())).collect()
@@ -236,6 +239,7 @@ fn tops(items: &[Item]) -> Vec<Top> {
     let decades = decades.into_iter().take(LISTED).map(|(d, n)| (Shelf::Decade(d), n)).collect();
     let tops = [
         of("Directors", id::DIRECTOR),
+        of("Artists", id::ARTIST),
         of("Authors", id::AUTHOR),
         of("Countries", id::COUNTRY),
         of("Genres", id::GENRE),

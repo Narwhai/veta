@@ -36,6 +36,14 @@ line_icon!(DOCUMENT, "v-document", "M6 3.5 H14 L18.5 8 V20.5 H6 Z", "M14 3.5 V8 
 line_icon!(COMIC, "v-comic", "M4 4 H20 V20 H4 Z", "M4 11 H20", "M13 4 V11", "M10 11 V20");
 line_icon!(VIDEO, "v-video", "M3 6.5 H15.5 V17.5 H3 Z", "M15.5 11 L21 7.5 V16.5 L15.5 13");
 line_icon!(
+    ALBUM,
+    "v-album",
+    "M12 3.5 A8.5 8.5 0 1 0 12 20.5 A8.5 8.5 0 1 0 12 3.5 Z",
+    "M12 9.5 A2.5 2.5 0 1 0 12 14.5 A2.5 2.5 0 1 0 12 9.5 Z"
+);
+line_icon!(AUDIOBOOK, "v-audiobook", "M4 19 V13 A8 8 0 0 1 20 13 V19", "M4 14 H8 V20 H4 Z", "M16 14 H20 V20 H16 Z");
+line_icon!(AUDIO, "v-audio", "M4 10 V14", "M8 7 V17", "M12 4 V20", "M16 8 V16", "M20 10 V14");
+line_icon!(
     EVERYTHING,
     "v-everything",
     "M12 3.5 L21 8.5 L12 13.5 L3 8.5 Z",

@@ -12,8 +12,6 @@ const PAD: f32 = 20.0;
 const HEADER_H: f32 = 38.0;
 /// A card's height below its picture: two lines of title and one more.
 const CARD_TEXT: f32 = 62.0;
-const PORTRAIT: f32 = 2.0 / 3.0;
-const WIDE: f32 = 16.0 / 9.0;
 
 pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
     if s.library.items().is_empty() {
@@ -31,7 +29,7 @@ pub fn content(s: &App, p: &Palette, cx: &mut Cx<App>) -> El {
     let width = cx.layout_with("items", |r| (r[2] / 4.0).round() * 4.0).unwrap_or(900.0);
     let inner = width - 2.0 * PAD;
     let card_w = (inner - CARD_GAP * (s.columns - 1) as f32) / s.columns as f32;
-    let ratio = if s.is_wide { WIDE } else { PORTRAIT };
+    let ratio = s.shape.ratio();
     let estimate = if grid { card_w / ratio + CARD_TEXT + CARD_GAP } else { table::ROW_H };
     let p = *p;
     let look = (s.prefs.theme.id(), p.dark);
@@ -229,21 +227,17 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
 
 pub fn welcome(s: &App, p: &Palette) -> El {
     if s.scan.is_some() {
-        return message(
-            None,
-            "Looking through your folders…",
-            "Books and movies show up here once they've been read.",
-            p,
-        );
+        return message(None, "Looking through your folders…", "What's in them shows up here once it's been read.", p);
     }
     let (title, detail) = match s.library.roots().is_empty() {
         true => (
             "Add your first folder",
-            "Pick a folder of ebooks or movies, or drop one here. Veta only reads your files; it never moves or changes them.",
+            "Pick a folder of books, films or music, or drop one here. Veta only reads your files; it never moves or changes them.",
         ),
-        false => {
-            ("Nothing found yet", "Your folders have no ebooks (EPUB) or videos that Veta knows. Add another folder?")
-        }
+        false => (
+            "Nothing found yet",
+            "Your folders have no books, comics, videos or music that Veta knows. Add another folder?",
+        ),
     };
     let add = button("welcome-add", &icons::FOLDER, "Add folder…", true, p)
         .on_press(|s: &mut App, tx: &mut Tx| s.choose_folder(tx));

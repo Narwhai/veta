@@ -193,6 +193,8 @@ impl Walk<'_> {
             }
         };
         entries.sort_by_key(fs::DirEntry::file_name);
+        let format = |e: &fs::DirEntry| Format::of(Path::new(&e.file_name()));
+        let has_songs = entries.iter().any(|e| format(e) == Some(Format::Audio));
         for entry in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -211,6 +213,7 @@ impl Walk<'_> {
                 self.folder(&entry.path(), &path);
             } else if kind.is_file()
                 && let Some(format) = Format::of(Path::new(name))
+                && !(has_songs && is_of_album(name))
             {
                 match entry.metadata() {
                     Ok(meta) => self.listed.push(Listed {
@@ -231,6 +234,13 @@ impl Walk<'_> {
             }
         }
     }
+}
+
+/// Whether a file beside songs is what came in the album's box, and nothing by itself.
+fn is_of_album(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let said = ["booklet", "lyric", "liner", "artwork", "inlay"];
+    name.ends_with(".pdf") && said.iter().any(|w| name.contains(w))
 }
 
 /// Nanoseconds since the Unix epoch, or 0 for a time before it or none.

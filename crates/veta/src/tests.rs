@@ -938,3 +938,30 @@ fn a_property_changes_kind_after_saying_what_that_does() {
     w.key(Key::Enter);
     assert!(w.app().library.catalog().find("Feeling").is_some());
 }
+
+#[test]
+fn an_album_is_one_card_with_its_songs_on_its_page() {
+    let mut w = Window::over(&["Dune.epub"]);
+    let folder = w.dir.join("billy woods - Hiding Places (2019)");
+    std::fs::create_dir_all(&folder).unwrap();
+    for song in ["01 - spongebob.mp3", "02 - steak knives.mp3", "03 - checkpoints.mp3"] {
+        std::fs::write(folder.join(song), song).unwrap();
+    }
+    w.rt.update(|s, _| {
+        let found = veta_core::scan::scan(&s.library.known().unwrap(), |_, _, _| true).unwrap();
+        s.library.apply(found).unwrap();
+        s.library_changed();
+    });
+    w.settle();
+    // Nothing in them can be read, so the names say it all.
+    assert_eq!(w.titles(), ["Dune", "Hiding Places"]);
+    w.open_item("Hiding Places");
+    assert!(w.has("item-tracks") && w.has("track2") && !w.has("item-files"));
+    assert_eq!(w.item("Hiding Places").value(id::ARTIST).texts(), ["billy woods"]);
+    assert!(w.app().library.item(w.item("Hiding Places").id).unwrap().opened.is_none());
+    w.click("track1");
+    assert!(w.item("Hiding Places").opened.is_some(), "a song opens its album");
+    // It can be a book after all.
+    w.choose("item-type", "Audiobook");
+    assert_eq!(w.item("Hiding Places").value(id::AUTHOR).texts(), ["billy woods"]);
+}

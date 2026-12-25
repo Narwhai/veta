@@ -20,7 +20,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use uuid::Uuid;
 
 use crate::extract;
-use crate::item::{File, FileId, Item, ItemId, Metadata, Parts};
+use crate::extract::Format;
+use crate::item::{File, FileId, Item, ItemId, Metadata, Parts, Track};
 use crate::online::Titles;
 use crate::property::{Catalog, ItemType, Origin, Property, PropertyId, id};
 use crate::query::{View, ViewId};
@@ -253,7 +254,8 @@ impl Library {
             let relative: String = row.get(5)?;
             let reading: Option<String> = meta.query_row([row.get::<_, [u8; 32]>(8)?], |r| r.get(0)).optional()?;
             let reading: Option<Metadata> = reading.map(|m| serde_json::from_str(&m)).transpose()?;
-            let (_, said, name) = extract::describe(Path::new(&relative), reading.as_ref());
+            let item_type = items.last().map_or(ItemType::Video, |p| p.item_type);
+            let (said, name) = extract::describe_as(item_type, Path::new(&relative), reading.as_ref());
             let file = File {
                 id: FileId(row.get(3)?),
                 path: roots[&RootId(row.get(4)?)].join(&relative),
@@ -261,6 +263,7 @@ impl Library {
                 size: row.get::<_, i64>(6)? as u64,
                 seconds: said.get(id::DURATION).and_then(|v| v.first()?.parse().ok()),
                 missing_since: row.get(7)?,
+                track: Track::of(&said, &name).filter(|_| Format::of(Path::new(&relative)) == Some(Format::Audio)),
             };
             items.last_mut().expect("pushed above").files.push((file, said, name));
         }
@@ -471,7 +474,7 @@ impl Library {
     pub fn look_alikes(&self, item: &Item) -> Vec<&Item> {
         let key = |i: &Item| text_key(&crate::online::books::main_title(i.title())).replace(' ', "");
         let people = |i: &Item| {
-            [id::AUTHOR, id::DIRECTOR]
+            [id::AUTHOR, id::DIRECTOR, id::ARTIST]
                 .map(|p| i.value(p).texts().iter().map(|n| text_key(n)).collect::<Vec<_>>())
                 .concat()
         };

@@ -112,6 +112,7 @@ impl App {
         match item.item_type {
             _ if has("CBZ") => vec![ItemType::Comic, ItemType::Volume, ItemType::Book],
             _ if has("PDF") => vec![ItemType::Book, ItemType::Document, ItemType::Comic, ItemType::Volume],
+            t if t.is_heard() => vec![ItemType::Album, ItemType::Audiobook, ItemType::Audio],
             t if t.is_read() => vec![ItemType::Book, ItemType::Document],
             _ => vec![ItemType::Movie, ItemType::Episode, ItemType::Video],
         }

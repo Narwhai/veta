@@ -97,6 +97,17 @@ fn main() {
                     s.show_item(id);
                 }
             }),
+            ("albums", |s| {
+                if let Some(at) = s.views.iter().position(|v| v.types == [ItemType::Album]) {
+                    scene_view(s, at);
+                }
+            }),
+            ("album", |s| {
+                let is_long = |i: &&Item| i.item_type == ItemType::Album && i.files.len() > 10;
+                if let Some(id) = s.library.items().iter().find(is_long).map(|i| i.id) {
+                    s.show_item(id);
+                }
+            }),
             // This needs two copies of something.
             ("merge", |s| {
                 app::films::connect_for_show(s);

@@ -95,6 +95,26 @@ Veta's own properties are in the code and people's are rows, but both are found 
 alike. Renaming a value also rewrites the views that name it, in the same transaction, which is why
 views are in the database and values need no ids of their own.
 
+## Music and audiobooks
+
+An album is one item and its songs are its files, not items of their own: 1,600 songs would bury
+everything else, and playing songs is Peri's job. So Veta knows an album's songs only from their
+files. `File::track` says which each is, and `Item::tracks` lists them once each, however many copies
+there are.
+
+A song's tags say which album it's on, and the album's title, artist and year put it there. That's
+Peri's rule too, and both find the same 196 albums in the same 1,662 files. What an album says is what
+its songs say together: every genre and guest of any of them, the first date there is, and all of
+their lengths. A file that names no album goes by its folder if its name starts with a number, and
+is an *Audio* by itself otherwise.
+
+An audiobook is the same thing with an author for an artist. It's matched with Open Library, as books
+are.
+
+**Peri** is found by its desktop entry, or as `peri` in the path. It's given all of an album's files,
+the one that was pressed first. Peri up to 0.1 opens a window with only those; later ones show the
+album in the library of the Peri that's running.
+
 ## Changing many things
 
 `Library::change` sets, adds to, takes from or resets one property on any number of items, and only
@@ -223,7 +243,7 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. Audiobooks, albums (opened in Peri) and games. Calibre import.
+1. Games. Calibre import.
 2. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
 3. The EPUB reader, below. Then comics, PDF and video.

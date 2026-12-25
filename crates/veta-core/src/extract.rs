@@ -1,6 +1,7 @@
 //! What files say about themselves: their metadata, and what can be guessed from their names.
 
 pub(crate) mod artwork;
+pub(crate) mod audio;
 mod comic;
 mod epub;
 pub(crate) mod language;
@@ -14,7 +15,7 @@ use crate::item::Metadata;
 use crate::property::{ItemType, id};
 
 /// Raised whenever reading gives something new for the same file, so scans read them all again.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// `.ts` is left out: far more of them are TypeScript than video.
 const VIDEOS: [&str; 7] = ["mkv", "mp4", "m4v", "mov", "avi", "webm", "m2ts"];
@@ -26,6 +27,8 @@ pub enum Format {
     /// Pictures in a zip.
     Comic,
     Video,
+    /// A song, or a part of an audiobook.
+    Audio,
 }
 
 impl Format {
@@ -37,6 +40,7 @@ impl Format {
             "pdf" => Some(Format::Pdf),
             "cbz" => Some(Format::Comic),
             e if VIDEOS.contains(&e) => Some(Format::Video),
+            e if audio::EXTENSIONS.contains(&e) => Some(Format::Audio),
             _ => None,
         }
     }
@@ -57,6 +61,7 @@ pub fn read(path: &Path, format: Format) -> Result<Metadata, Failure> {
         Format::Pdf => pdf::read(path),
         Format::Comic => comic::read(path),
         Format::Video => video::read(path),
+        Format::Audio => audio::read(path),
     }
 }
 
@@ -76,6 +81,11 @@ pub fn describe(path: &Path, reading: Option<&Metadata>) -> (ItemType, Metadata,
         file.extend(written.map(|t| (id::TITLE.into(), vec![t])));
         return (pdf::item_type(&file), file, pdf::guess(path));
     }
+    if format == Format::Audio {
+        let item_type = audio::item_type(path, &file);
+        let (file, name) = audio::describe(path, file, item_type);
+        return (item_type, file, name);
+    }
     let (mut item_type, name) = name::guess(path, format);
     if format == Format::Video {
         // Someone wrote the year in the name, so its title was written with care too. Title tags
@@ -90,6 +100,15 @@ pub fn describe(path: &Path, reading: Option<&Metadata>) -> (ItemType, Metadata,
     (item_type, file, name)
 }
 
+/// The same for a file whose item is already something, which someone may have said it is.
+pub fn describe_as(item_type: ItemType, path: &Path, reading: Option<&Metadata>) -> (Metadata, Metadata) {
+    if Format::of(path) == Some(Format::Audio) {
+        return audio::describe(path, reading.cloned().unwrap_or_default(), item_type);
+    }
+    let (_, file, name) = describe(path, reading);
+    (file, name)
+}
+
 /// Names one thing in every copy of it: an ISBN, or a title with whoever made it or its year.
 /// Files that share one are the same item. Nothing here is a guess between similar titles.
 pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<String> {
@@ -99,19 +118,28 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
         let parts: Option<Vec<String>> = ids.iter().map(|id| first(id)).collect();
         Some(format!("{kind}:{}", parts?.join("|")))
     };
-    let of_type = match item_type {
-        ItemType::Book => joined("book", &[id::TITLE, id::AUTHOR]),
-        ItemType::Document => joined("document", &[id::TITLE, id::AUTHOR]),
-        ItemType::Movie => joined("movie", &[id::TITLE, id::YEAR]),
-        // One without a season counts through all of them.
-        ItemType::Episode => joined("episode", &[id::SERIES, id::SEASON, id::EPISODE])
-            .or_else(|| joined("episode-of-all", &[id::SERIES, id::EPISODE])),
-        ItemType::Comic => joined("comic", &[id::TITLE, id::YEAR]),
-        ItemType::Volume => {
-            joined("volume", &[id::SERIES, id::SERIES_NUMBER]).or_else(|| joined("chapter", &[id::SERIES, id::CHAPTER]))
-        }
-        ItemType::Show | ItemType::Video => None,
-    };
+    let of_type =
+        match item_type {
+            ItemType::Book => joined("book", &[id::TITLE, id::AUTHOR]),
+            ItemType::Document => joined("document", &[id::TITLE, id::AUTHOR]),
+            ItemType::Movie => joined("movie", &[id::TITLE, id::YEAR]),
+            // One without a season counts through all of them.
+            ItemType::Episode => joined("episode", &[id::SERIES, id::SEASON, id::EPISODE])
+                .or_else(|| joined("episode-of-all", &[id::SERIES, id::EPISODE])),
+            ItemType::Comic => joined("comic", &[id::TITLE, id::YEAR]),
+            ItemType::Volume => joined("volume", &[id::SERIES, id::SERIES_NUMBER])
+                .or_else(|| joined("chapter", &[id::SERIES, id::CHAPTER])),
+            ItemType::Album => joined("album", &[id::TITLE, id::ARTIST, id::YEAR])
+                .or_else(|| joined("album", &[id::TITLE, id::ARTIST])),
+            ItemType::Audiobook => {
+                joined("audiobook", &[id::TITLE, id::AUTHOR]).or_else(|| joined("audiobook", &[id::TITLE]))
+            }
+            ItemType::Show | ItemType::Video | ItemType::Audio => None,
+        };
+    if item_type == ItemType::Album {
+        // Every song names its album the same way, except for the few that don't. This finds those.
+        return of_type.into_iter().chain(joined("release", &[audio::RELEASE])).collect();
+    }
     let isbns = get(id::ISBN).into_iter().flatten().map(|v| format!("isbn:{v}"));
     let ids = [id::IMDB, id::TMDB].into_iter().filter_map(|k| joined(k, &[k]));
     of_type.into_iter().chain(isbns).chain(ids).collect()

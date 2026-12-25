@@ -1,16 +1,17 @@
 //! An item: a book, a movie or an episode, whichever files it comes in.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::extract::audio;
 use crate::online::{Film, Match, Titles, Work, books};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
-use crate::value::{PartialDate, Value, natural, text_key};
+use crate::value::{Kind, PartialDate, Value, natural, text_key};
 
 /// Values as stored, by property. What reading a file or its name gives.
 pub type Metadata = BTreeMap<PropertyId, Vec<String>>;
@@ -47,11 +48,36 @@ pub struct File {
     /// What's in it, for finding its artwork.
     pub content: Fingerprint,
     pub size: u64,
-    /// How long it is, for a video.
+    /// How long it is, for what's watched or heard.
     pub seconds: Option<f64>,
+    /// Which part of an album or audiobook it is.
+    pub track: Option<Track>,
     /// When a scan first didn't find it, in seconds since the Unix epoch. A file in a folder
     /// that can't be reached isn't missing.
     pub missing_since: Option<i64>,
+}
+
+/// A song of an album, or a part of an audiobook.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    pub disc: Option<u32>,
+    pub number: Option<u32>,
+    pub title: String,
+    /// As its file has it: "A feat. B".
+    pub artist: Option<String>,
+}
+
+impl Track {
+    /// What a file says of itself, and its name where it doesn't.
+    pub(crate) fn of(said: &Metadata, name: &Metadata) -> Option<Track> {
+        let get = |id: &str| said.get(id).or_else(|| name.get(id)).and_then(|v| v.first()).cloned();
+        Some(Track {
+            disc: get(audio::DISC).and_then(|n| n.parse().ok()),
+            number: get(audio::TRACK).and_then(|n| n.parse().ok()),
+            title: get(audio::TRACK_TITLE)?,
+            artist: get(audio::TRACK_ARTIST),
+        })
+    }
 }
 
 /// Where a value comes from, the most trusted first.
@@ -151,6 +177,28 @@ impl Item {
     /// Files that are there come before missing ones.
     pub(crate) fn resolve(catalog: &Catalog, mut parts: Parts) -> Item {
         parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
+        // Songs don't say what's on the others, so an album is what they say together.
+        let together = parts.item_type.has_tracks().then(|| {
+            parts.files.sort_by(|(a, _, _), (b, _, _)| in_order(a, b));
+            let is_list = |id: &PropertyId| catalog.get(id).is_some_and(|p| p.kind == Kind::List);
+            let all = |of: fn(&(File, Metadata, Metadata)) -> &Metadata| {
+                parts.files.iter().map(of).fold(Metadata::new(), |mut all, meta| {
+                    for (id, values) in meta {
+                        let has = all.entry(id.clone()).or_default();
+                        if has.is_empty() || is_list(id) {
+                            let is_new = |v: &&String| !has.iter().any(|h| text_key(h) == text_key(v));
+                            let new: Vec<String> = values.iter().filter(is_new).cloned().collect();
+                            has.extend(new);
+                        }
+                    }
+                    all
+                })
+            };
+            let mut said = all(|(_, said, _)| said);
+            // One song's length isn't the album's.
+            said.remove(id::DURATION);
+            (said, all(|(_, _, name)| name))
+        });
         let files: Vec<File> = parts.files.iter().map(|(f, _, _)| f.clone()).collect();
         let computed = computed(&files, &parts);
         let film = parts.matched.film().cloned();
@@ -181,8 +229,10 @@ impl Item {
         let online = online.map(|meta| (Source::Online, meta));
         let filling = filling.map(|meta| (Source::Online, meta));
         let series_name = parts.item_type.series().and_then(|_| parts.first(id::SERIES)).map(str::to_owned);
-        let said = parts.files.iter().map(|(_, meta, _)| (Source::File, meta));
-        let named = parts.files.iter().map(|(_, _, name)| (Source::Name, name));
+        let apart = if together.is_some() { &[][..] } else { &parts.files[..] };
+        let said = together.iter().map(|(said, _)| said).chain(apart.iter().map(|(_, said, _)| said));
+        let named = together.iter().map(|(_, name)| name).chain(apart.iter().map(|(_, _, name)| name));
+        let (said, named) = (said.map(|meta| (Source::File, meta)), named.map(|meta| (Source::Name, meta)));
         let mut values: HashMap<PropertyId, (Source, Value)> = HashMap::new();
         for (source, meta) in online.chain(said).chain(filling).chain(named).chain([
             (Source::Parts, &parts.said),
@@ -302,9 +352,14 @@ impl Item {
         }
     }
 
+    /// The songs of an album or the parts of an audiobook, in order and each once.
+    pub fn tracks(&self) -> Vec<&File> {
+        if self.item_type.has_tracks() { tracks(&self.files).collect() } else { Vec::new() }
+    }
+
     /// The file to open and to take artwork from: the first that was there at the last scan.
     pub fn main_file(&self) -> Option<&File> {
-        self.files.first()
+        self.files.iter().find(|f| f.missing_since.is_none()).or(self.files.first())
     }
 
     /// Whether any of its files was there at the last scan.
@@ -339,6 +394,22 @@ fn title_key(title: &str) -> String {
     ["the ", "a ", "an "].iter().find_map(|a| key.strip_prefix(a)).map(str::to_owned).unwrap_or(key)
 }
 
+/// How an album goes: by disc, by number, then by name. What says neither goes last.
+fn in_order(a: &File, b: &File) -> std::cmp::Ordering {
+    let place = |f: &File| {
+        let track = f.track.as_ref();
+        (track.and_then(|t| t.disc).unwrap_or(1), track.and_then(|t| t.number).unwrap_or(u32::MAX))
+    };
+    place(a).cmp(&place(b)).then_with(|| natural(&a.path.to_string_lossy(), &b.path.to_string_lossy()))
+}
+
+/// The files that are parts of a whole, without the second copies of any.
+pub(crate) fn tracks(files: &[File]) -> impl Iterator<Item = &File> {
+    let key = |f: &File| f.track.as_ref().map(|t| (t.disc.unwrap_or(1), t.number, text_key(&t.title)));
+    let mut seen = HashSet::new();
+    files.iter().filter(move |f| key(f).is_none_or(|k| seen.insert(k)))
+}
+
 fn computed(files: &[File], parts: &Parts) -> Metadata {
     let mut out = Metadata::new();
     let mut set = |id: &str, stored: Vec<String>| {
@@ -358,6 +429,11 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());
     set(id::SIZE, vec![files.iter().map(|f| f.size).sum::<u64>().to_string()]);
     set(id::FILES, vec![files.len().to_string()]);
+    if parts.item_type.has_tracks() {
+        set(id::TRACKS, vec![tracks(files).count().to_string()]);
+        let seconds: f64 = tracks(files).filter_map(|f| f.seconds).sum();
+        set(id::DURATION, (seconds > 0.0).then(|| seconds.to_string()).into_iter().collect());
+    }
     if Work::of(parts.item_type).is_some() {
         set(id::MATCH, vec![parts.matched.label().into()]);
     }
@@ -378,6 +454,7 @@ pub(crate) mod tests {
             content: Fingerprint([0; 32]),
             size: 10,
             seconds: None,
+            track: None,
             missing_since: None,
         };
         let files = vec![(file, meta, Metadata::new())];
@@ -396,6 +473,7 @@ pub(crate) mod tests {
             content: Fingerprint([0; 32]),
             size: 5,
             seconds: None,
+            track: None,
             missing_since,
         };
         let parts = Parts {

@@ -29,6 +29,9 @@ cargo run --release -p veta
 - **Shows and comics** are one card each, with their episodes or volumes on their page. Mark what
   you've finished, and *Watch* or *Read* opens the next one. They're put together by their files'
   names, such as `Show S01E02` or `Manga v03`. Change an episode's or volume's *Series* to move it.
+- **Albums** are one card each, with their songs on their page, put together by their tags. They open
+  in [Peri](https://github.com/Narwhai/peri) if you have it, and in your usual player otherwise.
+  Audiobooks are told from music by their genre, their folder or `.m4b`.
 - **An item's page** has its properties. Press a value to change it. An edited one can go back to
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
   makes a new one.

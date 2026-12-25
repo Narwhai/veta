@@ -27,10 +27,16 @@ pub enum ItemType {
     Volume,
     /// Any other video: a recording, a lecture, a clip.
     Video,
+    /// Songs that came out together. They're its files, and not items of their own.
+    Album,
+    /// A book that's read out, in as many files as it comes in.
+    Audiobook,
+    /// Any other sound: a loose song, a recording.
+    Audio,
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 8] = [
+    pub const ALL: [ItemType; 11] = [
         ItemType::Book,
         ItemType::Document,
         ItemType::Movie,
@@ -39,6 +45,9 @@ impl ItemType {
         ItemType::Comic,
         ItemType::Volume,
         ItemType::Video,
+        ItemType::Album,
+        ItemType::Audiobook,
+        ItemType::Audio,
     ];
 
     pub fn label(self) -> &'static str {
@@ -51,6 +60,9 @@ impl ItemType {
             ItemType::Comic => "Comic",
             ItemType::Volume => "Volume",
             ItemType::Video => "Video",
+            ItemType::Album => "Album",
+            ItemType::Audiobook => "Audiobook",
+            ItemType::Audio => "Audio",
         }
     }
 
@@ -65,6 +77,9 @@ impl ItemType {
             ItemType::Comic => "comic",
             ItemType::Volume => "volume",
             ItemType::Video => "video",
+            ItemType::Album => "album",
+            ItemType::Audiobook => "audiobook",
+            ItemType::Audio => "audio",
         }
     }
 
@@ -81,7 +96,17 @@ impl ItemType {
         }
     }
 
-    /// Whether it's read rather than watched.
+    /// Whether it's listened to.
+    pub fn is_heard(self) -> bool {
+        matches!(self, ItemType::Album | ItemType::Audiobook | ItemType::Audio)
+    }
+
+    /// Whether its files are parts of it, one after another, and not copies.
+    pub fn has_tracks(self) -> bool {
+        matches!(self, ItemType::Album | ItemType::Audiobook)
+    }
+
+    /// Whether it's read.
     pub fn is_read(self) -> bool {
         matches!(self, ItemType::Book | ItemType::Document | ItemType::Comic | ItemType::Volume)
     }
@@ -218,6 +243,14 @@ pub mod id {
     /// The year a book first came out, in whatever language that was.
     pub const FIRST_PUBLISHED: &str = "first_published";
     pub const SUBJECT: &str = "subject";
+    pub const NARRATOR: &str = "narrator";
+    /// Someone on a song of an album that isn't theirs.
+    pub const GUEST: &str = "guest";
+    pub const PRODUCER: &str = "producer";
+    pub const LABEL: &str = "label";
+    /// Album, EP, Single, Live, Compilation.
+    pub const RELEASE_TYPE: &str = "release_type";
+    pub const TRACKS: &str = "tracks";
     /// How many episodes or volumes a series has here.
     pub const PARTS: &str = "parts";
     pub const PARTS_FINISHED: &str = "parts_finished";
@@ -234,39 +267,48 @@ pub mod id {
 }
 
 fn builtins() -> Vec<Property> {
-    use ItemType::{Book, Comic, Document, Episode, Movie, Show, Video, Volume};
+    use ItemType::{Album, Audio, Audiobook, Book, Comic, Document, Episode, Movie, Show, Video, Volume};
     use Kind::{Date, Duration, List, Notes, Number, Size, Text};
     use Origin::{Builtin, Computed};
     const SCREEN: &[ItemType] = &[Movie, Show, Episode, Video];
     const FILM: &[ItemType] = &[Movie, Show, Episode];
     const PAPER: &[ItemType] = &[Book, Document, Comic, Volume];
+    const WRITTEN: &[ItemType] = &[Book, Document, Comic, Volume, Audiobook];
+    const RELEASED: &[ItemType] = &[Movie, Show, Episode, Album, Audio];
+    const MADE: &[ItemType] = &[Movie, Show, Episode, Album];
+    const TIMED: &[ItemType] = &[Movie, Show, Episode, Video, Album, Audiobook, Audio];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 51] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 57] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
         (id::ENGLISH_TITLE, "English title", Text, Builtin, FILM),
-        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Book, Movie, Show, Episode, Comic]),
-        (id::AUTHOR, "Author", List, Builtin, PAPER),
-        (id::ARTIST, "Artist", List, Builtin, &[Comic, Volume]),
-        (id::TRANSLATOR, "Translator", List, Builtin, PAPER),
+        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Book, Audiobook, Movie, Show, Episode, Comic]),
+        (id::AUTHOR, "Author", List, Builtin, WRITTEN),
+        (id::ARTIST, "Artist", List, Builtin, &[Comic, Volume, Album, Audio]),
+        (id::GUEST, "Guest artist", List, Builtin, &[Album, Audio]),
+        (id::NARRATOR, "Narrator", List, Builtin, &[Audiobook]),
+        (id::TRANSLATOR, "Translator", List, Builtin, WRITTEN),
         (id::CREATOR, "Creator", List, Builtin, &[Show]),
         (id::DIRECTOR, "Director", List, Builtin, FILM),
-        (id::WRITER, "Writer", List, Builtin, FILM),
+        (id::WRITER, "Writer", List, Builtin, MADE),
         (id::CAST, "Cast", List, Builtin, FILM),
         (id::CINEMATOGRAPHER, "Cinematographer", List, Builtin, FILM),
-        (id::COMPOSER, "Composer", List, Builtin, FILM),
+        (id::COMPOSER, "Composer", List, Builtin, MADE),
+        (id::PRODUCER, "Producer", List, Builtin, &[Album]),
         (id::SERIES, "Series", Text, Builtin, &[Book, Movie, Episode, Volume]),
         (id::SERIES_NUMBER, "Number in series", Number, Builtin, &[Book, Volume]),
         (id::CHAPTER, "Chapter", Number, Builtin, &[Volume]),
         (id::SEASON, "Season", Number, Builtin, &[Episode]),
         (id::EPISODE, "Episode", Number, Builtin, &[Episode]),
         (id::YEAR, "Year", Number, Builtin, &[]),
-        (id::FIRST_PUBLISHED, "First published", Number, Builtin, &[Book]),
-        (id::PUBLISHED, "Date published", Date, Builtin, PAPER),
-        (id::RELEASED, "Release date", Date, Builtin, FILM),
-        (id::PUBLISHER, "Publisher", Text, Builtin, PAPER),
+        (id::FIRST_PUBLISHED, "First published", Number, Builtin, &[Book, Audiobook]),
+        (id::PUBLISHED, "Date published", Date, Builtin, WRITTEN),
+        (id::RELEASED, "Release date", Date, Builtin, RELEASED),
+        (id::PUBLISHER, "Publisher", Text, Builtin, WRITTEN),
+        (id::LABEL, "Label", List, Builtin, &[Album]),
+        (id::RELEASE_TYPE, "Release type", List, Builtin, &[Album]),
         (id::GENRE, "Genre", List, Builtin, &[]),
-        (id::SUBJECT, "Subject", List, Builtin, &[Book, Document]),
+        (id::SUBJECT, "Subject", List, Builtin, &[Book, Document, Audiobook]),
         (id::COUNTRY, "Country", List, Builtin, &[Movie, Show, Episode, Comic]),
         (id::LANGUAGE, "Language", List, Builtin, &[]),
         (id::STUDIO, "Studio", List, Builtin, FILM),
@@ -276,15 +318,16 @@ fn builtins() -> Vec<Property> {
         (id::PROGRESS, "Progress", Number, Builtin, &[]),
         (id::RATING, "Rating", Number, Builtin, &[]),
         (id::DESCRIPTION, "Description", Notes, Builtin, &[]),
-        (id::ISBN, "ISBN", List, Builtin, PAPER),
+        (id::ISBN, "ISBN", List, Builtin, WRITTEN),
         (id::IMDB, "IMDb ID", Text, Builtin, FILM),
         (id::TMDB, "TMDB ID", Text, Computed, &[Movie, Show]),
-        (id::MATCH, "Online match", Text, Computed, &[Book, Movie, Show, Comic]),
+        (id::MATCH, "Online match", Text, Computed, &[Book, Audiobook, Movie, Show, Comic]),
         (id::TYPE, "Type", Text, Computed, &[]),
         (id::PARTS, "Parts", Number, Computed, &[Show, Comic]),
         (id::PARTS_FINISHED, "Parts finished", Number, Computed, &[Show, Comic]),
         (id::PAGES, "Pages", Number, Computed, PAPER),
-        (id::DURATION, "Duration", Duration, Computed, SCREEN),
+        (id::TRACKS, "Tracks", Number, Computed, &[Album, Audiobook]),
+        (id::DURATION, "Duration", Duration, Computed, TIMED),
         (id::RESOLUTION, "Resolution", Text, Computed, SCREEN),
         (id::VIDEO_CODEC, "Video codec", Text, Computed, SCREEN),
         (id::CHAPTERS, "Chapter count", Number, Computed, SCREEN),

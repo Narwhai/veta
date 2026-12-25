@@ -856,3 +856,50 @@ fn a_propertys_kind_changes_with_its_values_and_filters() {
     assert!(library.set_kind(&mood, Kind::Size).is_err());
     assert!(library.set_kind(&id::GENRE.into(), Kind::Text).is_err());
 }
+
+#[test]
+fn songs_are_one_album_and_say_together_what_it_is() {
+    use lofty::tag::ItemKey;
+
+    use crate::extract::audio::tests::song;
+    let place = Place::new();
+    let add = |file: &str, title: &str, disc: &str, number: &str, genre: &str| {
+        let tags = [
+            (ItemKey::AlbumTitle, "Hiding Places"),
+            (ItemKey::AlbumArtist, "billy woods"),
+            (ItemKey::TrackTitle, title),
+            (ItemKey::DiscNumber, disc),
+            (ItemKey::TrackNumber, number),
+            (ItemKey::Genre, genre),
+            (ItemKey::RecordingDate, "2019-03-29"),
+        ];
+        song(&place.path(file), &tags);
+    };
+    add("books/disc 2/01.wav", "spongebob", "2", "1", "Hip Hop");
+    add("books/disc 1/b.wav", "checkpoints", "1", "2", "Hip Hop, Experimental");
+    add("books/disc 1/a.wav", "spider hole", "1", "1", "Hip Hop");
+    song(&place.path("books/loose.wav"), &[(ItemKey::TrackTitle, "A memo")]);
+    fs::write(place.path("books/disc 1/Digital Booklet.pdf"), "a booklet").unwrap();
+    let mut library = place.library();
+    let types = |l: &Library| l.items().iter().map(|i| (i.title().to_owned(), i.item_type)).collect::<Vec<_>>();
+    assert_eq!(types(&library), [("Hiding Places".into(), ItemType::Album), ("A memo".into(), ItemType::Audio)]);
+    let album = library.items()[0].clone();
+    let titles = |i: &Item| i.tracks().iter().map(|f| f.track.as_ref().unwrap().title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&album), ["spider hole", "checkpoints", "spongebob"]);
+    assert_eq!(album.value(id::GENRE).texts(), ["Hip Hop", "Experimental"], "all of theirs, once");
+    assert_eq!((album.value(id::DURATION), album.value(id::TRACKS)), (&Value::Number(3.0), &Value::Number(3.0)));
+    assert!(library.views().iter().any(|v| v.name == "Albums"));
+
+    // A song that comes later joins it, and another copy of one adds nothing to its length.
+    add("books/disc 2/02.wav", "a day in a week", "2", "2", "Hip Hop");
+    add("books/more/02 again.wav", "a day in a week", "2", "2", "Hip Hop");
+    assert_eq!(scan(&mut library).added, 0);
+    let album = library.item(album.id).unwrap();
+    assert_eq!((album.files.len(), titles(album).len(), album.value(id::DURATION)), (5, 4, &Value::Number(4.0)));
+
+    // Its artist is an author once someone says it's a book.
+    let album = album.id;
+    library.set_type(album, ItemType::Audiobook).unwrap();
+    assert_eq!(library.item(album).unwrap().value(id::AUTHOR).texts(), ["billy woods"]);
+    assert_eq!(scan(&mut library), Report::default());
+}

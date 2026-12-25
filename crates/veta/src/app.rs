@@ -79,6 +79,29 @@ pub enum Page {
     Settings,
 }
 
+/// How the cards of a view are cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// As covers and posters are.
+    #[default]
+    Portrait,
+    /// As albums are.
+    Square,
+    /// As film stills are.
+    Wide,
+}
+
+impl Shape {
+    /// Its width by its height.
+    pub fn ratio(self) -> f32 {
+        match self {
+            Shape::Portrait => 2.0 / 3.0,
+            Shape::Square => 1.0,
+            Shape::Wide => 16.0 / 9.0,
+        }
+    }
+}
+
 /// The toolbar's popovers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -161,6 +184,8 @@ pub struct App {
     pub prefs: Prefs,
     pub art: Option<Art>,
     waker: Option<Waker>,
+    /// Peri, which plays what's listened to.
+    pub peri: Option<files::Peri>,
     /// Without a window, so nothing goes online either.
     headless: bool,
     pub films: films::Films,
@@ -198,8 +223,7 @@ pub struct App {
     /// Cards in a grid's row, and the width they share.
     pub columns: usize,
     grid_width: f32,
-    /// Whether its cards are as wide as film stills, or portrait like covers and posters.
-    pub is_wide: bool,
+    pub shape: Shape,
     /// Goes up when the rows or anything in them changes.
     pub version: u64,
     /// Groups that are folded, by title.
@@ -247,6 +271,7 @@ impl App {
             prefs,
             art: None,
             waker: None,
+            peri: None,
             headless: false,
             films: films::Films::default(),
             scan: None,
@@ -271,7 +296,7 @@ impl App {
             columns: 4,
             // What the window opens with, so the first frame is close.
             grid_width: 928.0,
-            is_wide: false,
+            shape: Shape::Portrait,
             version: 0,
             collapsed: Vec::new(),
             selected: None,
@@ -321,6 +346,7 @@ impl App {
         }
         self.waker = Some(waker);
         self.headless = headless;
+        self.peri = files::Peri::find();
         if !headless {
             self.shuffle_picks();
             self.connect();
@@ -617,7 +643,11 @@ impl App {
     pub fn refresh(&mut self) {
         self.shown = evaluate(self.view(), self.library.catalog(), self.library.items(), &self.search.text);
         let types = &self.view().types;
-        self.is_wide = !types.is_empty() && types.iter().all(|t| !t.is_read()) && !self.has_posters();
+        self.shape = match types.is_empty() {
+            false if types.iter().all(|t| t.is_heard()) => Shape::Square,
+            false if types.iter().all(|t| !t.is_read()) && !self.has_posters() => Shape::Wide,
+            _ => Shape::Portrait,
+        };
         self.fit_columns();
         self.lay_rows();
     }
@@ -670,7 +700,7 @@ impl App {
 
     /// As many columns as bring the cards closest to their size. Says whether that changed.
     fn fit_columns(&mut self) -> bool {
-        let size = self.card_size() * if self.is_wide { WIDE_CARD } else { 1.0 };
+        let size = self.card_size() * if self.shape == Shape::Wide { WIDE_CARD } else { 1.0 };
         let gap = crate::view::CARD_GAP;
         let columns = (((self.grid_width + gap) / (size + gap)).round() as usize).max(1);
         std::mem::replace(&mut self.columns, columns) != columns
@@ -833,10 +863,18 @@ impl App {
         next.map_or(id, |i| i.id)
     }
 
-    /// Opens one of an item's files, and notes when.
+    /// Opens one of an item's files, and notes when. What's listened to goes to Peri if it's here,
+    /// all of it, with this one first.
     pub fn open_file(&mut self, id: ItemId, path: &Path) {
+        let item = self.library.item(id).filter(|i| i.item_type.is_heard());
+        let there = item.into_iter().flat_map(|i| &i.files).filter(|f| f.missing_since.is_none());
+        let others = there.map(|f| f.path.clone()).filter(|p| p != path);
         // Headless runs don't start other apps.
-        let opened = if self.headless { Ok(()) } else { files::open(path) };
+        let opened = match self.peri.as_ref().filter(|_| item.is_some()) {
+            _ if self.headless => Ok(()),
+            Some(peri) => peri.open(&std::iter::once(path.to_owned()).chain(others).collect::<Vec<_>>()),
+            None => files::open(path),
+        };
         match opened {
             Ok(()) => {
                 self.keep(|l| l.mark_opened(id));

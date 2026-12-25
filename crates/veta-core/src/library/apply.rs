@@ -105,7 +105,7 @@ impl Library {
                 let known = same.first().map(|&at| files.rows[at].item);
                 let item = match known.or_else(|| keys.iter().find_map(|k| files.by_identity.get(k).copied())) {
                     Some(item) => {
-                        report.copies += 1;
+                        report.copies += usize::from(!item_type.has_tracks() || known.is_some());
                         item
                     }
                     None => {
@@ -207,7 +207,8 @@ impl Files {
                 seen: false,
             };
             let item_type = ItemType::from_code(&row.get::<_, String>(7)?).ok_or("Unknown item type")?;
-            let (_, said, name) = extract::describe(Path::new(&file.path), files.readings.get(&file.fingerprint));
+            let reading = files.readings.get(&file.fingerprint);
+            let (said, name) = extract::describe_as(item_type, Path::new(&file.path), reading);
             files.push(file, row.get(6)?, extract::identity(item_type, &said, &name));
         }
         Ok(files)

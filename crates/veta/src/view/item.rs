@@ -8,19 +8,34 @@ use super::*;
 /// How large the picture is: a book's cover by its width, a film's still by its own shape.
 const COVER_W: f32 = 220.0;
 const STILL_W: f32 = 340.0;
+const SQUARE_W: f32 = 270.0;
 
 pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -> El {
     let id = item.id;
     let image = large_picture(s, item);
-    let is_read = item.item_type.is_read();
+    let (is_read, is_heard) = (item.item_type.is_read(), item.item_type.is_heard());
     let has_poster = item.film().is_some_and(|f| f.poster.is_some());
     let ratio =
         image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0).map(|(w, h)| w as f32 / h as f32);
-    let ratio = ratio.unwrap_or(if is_read || has_poster { 2.0 / 3.0 } else { 16.0 / 9.0 }).clamp(0.5, 2.6);
-    let width = if ratio < 1.0 { COVER_W } else { STILL_W };
+    let usual = match (is_heard, is_read || has_poster) {
+        (true, _) => 1.0,
+        (_, true) => 2.0 / 3.0,
+        _ => 16.0 / 9.0,
+    };
+    let ratio = ratio.unwrap_or(usual).clamp(0.5, 2.6);
+    let width = match () {
+        _ if ratio < 0.9 => COVER_W,
+        _ if ratio < 1.2 => SQUARE_W,
+        _ => STILL_W,
+    };
     let art = artwork(s, image, item, ratio, p).key("item-art").w(width);
 
-    let verb = if is_read { "Read" } else { "Watch" };
+    let verb = match (is_read, is_heard, &s.peri) {
+        (true, ..) => "Read",
+        (_, true, Some(_)) => "Open in Peri",
+        (_, true, None) => "Play",
+        _ => "Watch",
+    };
     let next = s.next_part.filter(|_| item.is_series()).and_then(|id| s.library.item(id)).and_then(Item::label);
     let word = match next {
         Some(next) => format!("{verb} {next}"),
@@ -112,7 +127,10 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
                 .child(details);
             (about, vec![series::parts(s, item, p), details])
         }
-        false => (about.child(divider(p)).child(details), vec![files_section(item, p)]),
+        false => {
+            let files = if item.item_type.has_tracks() { tracks::section(s, item, p) } else { files_section(item, p) };
+            (about.child(divider(p)).child(details), vec![files])
+        }
     };
     let body = col()
         .key("item-body")
@@ -138,8 +156,9 @@ fn measured(item: &Item) -> String {
         (id::SIZE, Kind::Size),
     ];
     let pages = shown(Kind::Number, item.value(id::PAGES)).map(|n| format!("{n} pages"));
+    let songs = item.item_type.has_tracks().then(|| tracks::count(item));
     let measured = parts.into_iter().filter_map(|(id, kind)| shown(kind, item.value(id)));
-    pages.into_iter().chain(measured).collect::<Vec<_>>().join("  ·  ")
+    songs.into_iter().chain(pages).chain(measured).collect::<Vec<_>>().join("  ·  ")
 }
 
 fn files_section(item: &Item, p: &Palette) -> El {
