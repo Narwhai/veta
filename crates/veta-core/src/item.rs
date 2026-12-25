@@ -17,7 +17,7 @@ use crate::value::{Kind, PartialDate, Value, natural, text_key};
 pub type Metadata = BTreeMap<PropertyId, Vec<String>>;
 
 /// Permanent and unique across libraries, so two of them can be merged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ItemId(pub(crate) Uuid);
 
@@ -38,7 +38,7 @@ impl std::fmt::Display for ItemId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FileId(pub(crate) i64);
 
@@ -82,6 +82,20 @@ pub struct Person {
     pub page: Option<String>,
     /// Names that were joined to theirs, each with the key that takes it away again.
     pub joined: Vec<(String, String)>,
+}
+
+/// A stretch of a book someone marked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Highlight {
+    pub book: ItemId,
+    /// The copy it was marked in.
+    pub file: FileId,
+    /// How far through the book it starts, from 0 to 1.
+    pub at: f64,
+    /// What the reader finds it by.
+    pub place: String,
+    /// The words as they are in the book, whatever its title says now.
+    pub text: String,
 }
 
 /// A song of an album, or a part of an audiobook.
@@ -147,6 +161,8 @@ pub struct Item {
     pub matched: Match,
     /// What there is to a person beside their properties.
     pub person: Option<Arc<Person>>,
+    /// Where a highlight is.
+    pub highlight: Option<Arc<Highlight>>,
     /// Properties edited on this item, in the order they were first set. An edit with no value
     /// hides what the file says.
     pub edited: Vec<PropertyId>,
@@ -312,6 +328,7 @@ impl Item {
             files,
             matched: parts.matched,
             person: None,
+            highlight: None,
             parent: parts.parent,
             children: Vec::new(),
             series_name,
@@ -338,6 +355,14 @@ impl Item {
     /// What an edited property goes back to without the edit, if anything.
     pub fn unedited(&self, id: &str) -> Option<(Source, &Value)> {
         self.unedited.get(id).map(|(s, v)| (*s, v))
+    }
+
+    /// Notes how many highlights are in it.
+    pub(crate) fn count_highlights(&mut self, count: usize) {
+        match count {
+            0 => _ = self.values.remove(id::HIGHLIGHTS),
+            n => _ = self.values.insert(id::HIGHLIGHTS.into(), (Source::Computed, Value::Number(n as f64))),
+        }
     }
 
     /// Has an episode or a volume go by its series' title.
@@ -503,7 +528,7 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     };
     set(id::TYPE, vec![parts.item_type.label().into()]);
     set(id::ADDED, vec![PartialDate::local(parts.added).to_string()]);
-    if parts.item_type == ItemType::Person {
+    if matches!(parts.item_type, ItemType::Person | ItemType::Highlight) {
         return out;
     }
     let mut formats: Vec<String> =

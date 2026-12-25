@@ -1,6 +1,9 @@
 //! A book that's open for reading. Chapbook lays it out and paints its pages; this decides how large
 //! they are and how they look, turns them, one or two at a time, and says where they are.
 
+mod marks;
+
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -14,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use veta_core::item::{FileId, ItemId};
 
 use crate::palette::Palette;
+pub use marks::{Card, Spot, color_of};
 
 /// The faces that come with Veta, so a page looks right on a machine without good ones.
 const SERIF: &str = "Literata";
@@ -242,6 +246,9 @@ struct Words {
     after: String,
     in_part: f64,
     in_book: f64,
+    /// The character a highlight ends at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<u32>,
 }
 
 impl Words {
@@ -282,15 +289,26 @@ pub struct Reader {
     is_stale: bool,
     /// Pages turned since it was opened.
     pub turned: usize,
+    /// How many had been when it went somewhere for a look: a note, a highlight.
+    looked: Option<usize>,
+    /// Whether the last thing done was turning a page on, and not going somewhere.
+    pub is_turning: bool,
     pub search: Search,
     /// The part that was laid out ahead, so it's done once.
     prepared: Option<usize>,
     pub drawn_at: Instant,
     /// The link under the pointer.
     pub link: Option<String>,
-    /// Where the selected text ends, in the area, once it's all selected.
-    pub selection: Option<[f32; 2]>,
+    /// Where the selected text is, once it's all selected.
+    pub selection: Option<Spot>,
     pub is_selecting: bool,
+    highlights: Vec<marks::Shown>,
+    /// Where each highlight is in this copy, or none if it isn't.
+    found: HashMap<ItemId, Option<marks::Stretch>>,
+    /// Highlights on screen that have a note, and where in the area to say so.
+    pub notes: Vec<(ItemId, [f32; 2])>,
+    card: Option<Card>,
+    card_spot: Option<Spot>,
 }
 
 impl Reader {
@@ -311,12 +329,19 @@ impl Reader {
             sheets: Vec::new(),
             is_stale: true,
             turned: 0,
+            looked: None,
+            is_turning: false,
             search: Search::default(),
             prepared: None,
             drawn_at: Instant::now(),
             link: None,
             selection: None,
             is_selecting: false,
+            highlights: Vec::new(),
+            found: HashMap::new(),
+            notes: Vec::new(),
+            card: None,
+            card_spot: None,
         })
     }
 
@@ -338,6 +363,11 @@ impl Reader {
 
     pub fn has_area(&self) -> bool {
         self.area.is_some()
+    }
+
+    /// The room there is, in points.
+    pub fn size(&self) -> [f32; 2] {
+        self.area.map_or([0.0; 2], |(size, _)| size)
     }
 
     /// Whether what's on screen isn't how it should be.
@@ -389,10 +419,14 @@ impl Reader {
             self.laid = Some(wanted);
             self.prepared = None;
         }
+        self.paint_highlights(look.paper.theme(p).background());
         // The first look at it settles where a jump led.
         let _ = self.session.frame();
         if facing == 2 && self.session.page() % 2 == 1 {
+            // Turning lets go of what's selected, which can be on the right one.
+            let selected = self.session.selected_range();
             self.session.prev_page();
+            selected.into_iter().for_each(|(start, end)| self.session.select_range(start, end));
         }
         let left = ((w - page_w * facing as f32) / 2.0).floor();
         let mut sheets = Vec::new();
@@ -407,7 +441,9 @@ impl Reader {
         self.is_stale = false;
         self.drawn_at = Instant::now();
         self.heading = self.find_heading();
-        self.selection = if self.is_selecting { None } else { self.selection_foot() };
+        let selected = self.session.selected_range().filter(|_| !self.is_selecting);
+        self.selection = selected.and_then(|(start, end)| self.spot_of(start, end));
+        self.place_marks();
     }
 
     /// Lays the next part out while nothing else is going on, so turning into it takes no time. Says
@@ -444,19 +480,36 @@ impl Reader {
             step(&mut self.session);
         }
         self.turned += 1;
-        self.is_stale = true;
+        (self.is_turning, self.is_stale) = (forward, true);
         true
     }
 
     fn go_to(&mut self, at: Locator) {
         self.session.goto(at);
-        self.is_stale = true;
+        self.has_gone(false);
+    }
+
+    /// Goes somewhere for a look, which isn't where someone is in the book.
+    fn look_at(&mut self, at: Locator) {
+        self.session.goto(at);
+        self.has_gone(true);
+    }
+
+    /// After going anywhere but to the next page or the one before.
+    fn has_gone(&mut self, is_look: bool) {
+        self.looked = is_look.then_some(self.turned);
+        (self.is_turning, self.is_stale) = (false, true);
+    }
+
+    /// Whether it's only at what it went to have a look at. Reading on from there makes it the place.
+    pub fn is_looking(&self, begun: usize) -> bool {
+        self.looked.is_some_and(|since| self.turned < since + begun)
     }
 
     pub fn go_to_heading(&mut self, n: usize) {
         if let Some(heading) = self.contents.get(n) {
             self.session.goto_toc(&heading.entry);
-            self.is_stale = true;
+            self.has_gone(false);
         }
     }
 
@@ -482,8 +535,11 @@ impl Reader {
 
     /// Back to where a link or the contents were followed from.
     pub fn go_back(&mut self) -> bool {
-        self.is_stale |= self.session.can_go_back();
-        self.session.back()
+        if !self.session.back() {
+            return false;
+        }
+        self.has_gone(self.session.can_go_back());
+        true
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -491,8 +547,11 @@ impl Reader {
     }
 
     pub fn follow(&mut self, link: &str) -> bool {
-        self.is_stale = true;
-        self.session.follow_link(link)
+        let is_there = self.session.follow_link(link);
+        if is_there {
+            self.has_gone(true);
+        }
+        is_there
     }
 
     // Where it is
@@ -546,7 +605,12 @@ impl Reader {
     /// How far through the book it is, and what finds this page again.
     pub fn place(&self) -> Option<(f64, String)> {
         let place = self.session.place_of(self.session.locator())?;
-        let words = Words {
+        let at = place.book_progression;
+        Some((at, serde_json::to_string(&self.words(place, None)).ok()?))
+    }
+
+    fn words(&self, place: LayeredLocator, end: Option<u32>) -> Words {
+        Words {
             file: self.content.clone(),
             part: place.spine_href,
             part_index: place.spine_index,
@@ -556,8 +620,8 @@ impl Reader {
             after: place.quote.suffix,
             in_part: place.spine_fraction,
             in_book: place.book_progression,
-        };
-        Some((place.book_progression, serde_json::to_string(&words).ok()?))
+            end,
+        }
     }
 
     /// Goes to a place that was kept, without a way back from it.
@@ -573,7 +637,7 @@ impl Reader {
 
     /// The page under a point of the area, and the point on it, in the book's own pixels.
     fn on_sheet(&self, at: [f32; 2]) -> Option<(usize, f32, f32)> {
-        let zoom = self.laid.as_ref()?.look.size.clamp(*SIZES.start(), *SIZES.end());
+        let zoom = self.zoom()?;
         let from = |s: &Sheet| (at[0] - s.x - s.size[0] / 2.0).abs();
         let nearest =
             (0..self.sheets.len()).min_by(|a, b| from(&self.sheets[*a]).total_cmp(&from(&self.sheets[*b])))?;
@@ -610,8 +674,14 @@ impl Reader {
         self.is_stale = true;
     }
 
+    pub fn has_selected(&self) -> bool {
+        self.session.selected_range().is_some()
+    }
+
+    /// The selected text, with a blank line between paragraphs.
     pub fn selected(&self) -> Option<String> {
-        self.session.selected_text()
+        let (start, end) = self.session.selected_range()?;
+        Some(self.session.text_between(self.session.spine(), start, end)).filter(|t| !t.is_empty())
     }
 
     pub fn unselect(&mut self) -> bool {
@@ -620,18 +690,6 @@ impl Reader {
         self.is_selecting = false;
         self.is_stale |= had;
         had
-    }
-
-    /// Where the selection ends, in points of the area: the middle of its last line and its foot.
-    fn selection_foot(&mut self) -> Option<[f32; 2]> {
-        let (start, end) = self.session.selected_range()?;
-        let zoom = self.laid.as_ref()?.look.size.clamp(*SIZES.start(), *SIZES.end());
-        (0..self.sheets.len()).rev().find_map(|n| {
-            let rects = self.session.on_page(n, |s| s.range_rects(start, end))?;
-            let last = rects.last()?;
-            let x = self.sheets[n].x + (last.origin.x + last.size.w / 2.0) * zoom;
-            Some([x, (last.origin.y + last.size.h) * zoom])
-        })
     }
 
     // Searching
@@ -665,7 +723,7 @@ impl Reader {
     pub fn go_to_hit(&mut self, n: usize) {
         let Some((at, end)) = self.search.hits.get(n).map(|h| (h.locator, h.end)) else { return };
         self.search.at = Some(n);
-        self.go_to(at);
+        self.look_at(at);
         // Selected once it's known which page that is.
         let _ = self.session.frame();
         self.session.select_range(at.char_offset, end);

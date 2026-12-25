@@ -212,6 +212,46 @@ fn main() {
                 });
                 s.reading.side = Some(app::reading::Side::Search);
             }),
+            // What's in `VETA_MARKS`, as "Color:words:note|…".
+            ("reading-marks", |s| scene_marks(s, None)),
+            ("reading-highlights", |s| scene_marks(s, Some(app::reading::Side::Highlights))),
+            ("reading-card", |s| {
+                scene_marks(s, None);
+                let noted = s.library.highlights().iter().rfind(|h| !h.value("note").is_none()).map(|h| h.id);
+                s.with_book(|r| r.set_card(noted.map(reader::Card::Highlight)));
+            }),
+            ("reading-selected", |s| {
+                scene_reading(s, 0.0);
+                let words = std::env::var("VETA_WORDS").unwrap_or_default();
+                s.with_book(|r| _ = r.select_words(&words));
+            }),
+            ("highlights", |s| {
+                scene_marks(s, None);
+                s.prefs.highlights = false;
+                s.library_changed();
+                s.page = app::Page::View;
+                scene_view(s, s.views.len() - 1);
+            }),
+            ("highlight-table", |s| {
+                scene_marks(s, None);
+                s.prefs.highlights = false;
+                s.library_changed();
+                s.page = app::Page::View;
+                scene_view(s, s.views.len() - 1);
+                s.edit_view(|v| v.layout = Layout::Table);
+            }),
+            ("highlight", |s| {
+                scene_marks(s, None);
+                let noted = s.library.highlights().iter().rfind(|h| !h.value("note").is_none()).map(|h| h.id);
+                s.page = app::Page::View;
+                noted.into_iter().for_each(|id| s.show_item(id));
+            }),
+            ("book-highlights", |s| {
+                scene_marks(s, None);
+                let book = s.reading.open.as_ref().map(|r| r.item);
+                s.page = app::Page::View;
+                book.into_iter().for_each(|id| s.show_item(id));
+            }),
             ("reading-sepia", |s| {
                 scene_reading(s, 0.31);
                 s.prefs.look.paper = reader::Paper::Sepia;
@@ -322,6 +362,27 @@ fn scene_reading(s: &mut App, at: f64) {
         let _ = s.library.set_place(veta_core::item::Place { file, at });
     }
     s.read(id);
+}
+
+/// Highlights what `VETA_MARKS` says in the book, and stays at the last.
+fn scene_marks(s: &mut App, side: Option<app::reading::Side>) {
+    scene_reading(s, 0.0);
+    for mark in std::env::var("VETA_MARKS").unwrap_or_default().split('|') {
+        let mut parts = mark.splitn(3, ':');
+        let (Some(color), Some(words)) = (parts.next(), parts.next()) else { continue };
+        let mut found = false;
+        s.with_book(|r| found = r.select_words(words));
+        let Some(id) = s.highlight_selected(Some(color)).filter(|_| found) else {
+            eprintln!("Not in the book: {words}");
+            continue;
+        };
+        if let Some(note) = parts.next() {
+            s.write(Target::Item(id), &"note".into(), veta_core::Change::Set(&[note.to_owned()]));
+        }
+    }
+    let last = s.library.highlights().iter().max_by_key(|h| h.id).map(|h| h.id);
+    last.into_iter().for_each(|id| s.with_book(|r| r.go_to_highlight(id)));
+    s.reading.side = side;
 }
 
 fn init() -> App {

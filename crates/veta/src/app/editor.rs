@@ -9,7 +9,7 @@ use veta_core::value::{Kind, Value, text_key};
 use super::{App, selected_text};
 
 /// Offered on every item before they have a value: they're why someone keeps a library.
-const ALWAYS: [&str; 2] = [id::STATUS, id::RATING];
+const ALWAYS: [&str; 4] = [id::STATUS, id::RATING, id::NOTE, id::COLOR];
 /// How many suggestions show at once.
 const SUGGESTED: usize = 8;
 
@@ -69,12 +69,14 @@ impl App {
             let is_same = match p.id.as_str() {
                 id::YEAR => has_date,
                 id::ENGLISH_TITLE | id::ORIGINAL_TITLE => is_title(p),
+                // The words are what its page starts with.
+                id::TITLE => item.highlight.is_some(),
                 _ => false,
             };
-            is_same && !item.edited.contains(&p.id)
+            is_same && !item.edited.contains(&p.id) && open != Some(&Cell::Value(p.id.clone()))
         };
         let is_listed = |p: &Property| {
-            let has = !item.value(p.id.as_str()).is_none() && p.applies_to(item.item_type);
+            let has = !item.value(p.id.as_str()).is_none() && p.is_typed_on(item.item_type);
             let always = ALWAYS.contains(&p.id.as_str()) && p.applies_to(item.item_type);
             has || always || item.edited.contains(&p.id) || open == Some(&Cell::Value(p.id.clone()))
         };
@@ -155,8 +157,7 @@ impl App {
         let listed: Vec<&PropertyId> = listed.into_iter().map(|p| &p.id).collect();
         let typed = text_key(editor.typed());
         let fits = |p: &&Property| {
-            p.origin != Origin::Computed
-                && types.iter().all(|t| p.applies_to(*t))
+            types.iter().all(|t| p.is_typed_on(*t))
                 && (editor.target != Target::Picked || !p.is_own())
                 && !listed.contains(&&p.id)
                 && text_key(&p.name).contains(&typed)

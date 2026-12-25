@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use veta_core::item::ItemId;
-use veta_core::property::{ItemType, Origin, Property, PropertyId, id};
+use veta_core::property::{ItemType, Property, PropertyId, id};
 use veta_core::value::{Kind, Value, text_key};
 use veta_core::{Before, Change};
 
@@ -121,8 +121,7 @@ impl App {
             return self.shared.clear();
         }
         let types = self.picked_types();
-        let fits =
-            |p: &&Property| p.origin != Origin::Computed && !p.is_own() && types.iter().all(|t| p.applies_to(*t));
+        let fits = |p: &&Property| !p.is_own() && types.iter().all(|t| p.is_typed_on(*t));
         self.shared = self.library.catalog().iter().filter(fits).map(|p| (p.id.clone(), self.share(p))).collect();
     }
 

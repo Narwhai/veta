@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 dirs = "6"
 # Lays books out and paints their pages. Ours is a fork, on its `veta` branch.
-chapbook-reader = { git = "https://github.com/Narwhai/chapbook", rev = "a841075aedc2997402cde34807ae798b9e291a26", default-features = false, features = ["mathml", "svg"] }
+chapbook-reader = { git = "https://github.com/Narwhai/chapbook", rev = "aa519bf670695b6bf44337bae937dfc975e6b4d7", default-features = false, features = ["mathml", "svg"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rodio = { version = "0.23.0", features = ["symphonia-all"] }
 # The rev Peri uses: painting panics after it (anomalyco/rune#11821). Check that before moving on.

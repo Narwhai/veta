@@ -135,6 +135,8 @@ pub static GRIP: Icon = Icon {
     body: r#"<circle cx="9" cy="5.5" r="1.7" fill="currentColor"/><circle cx="9" cy="12" r="1.7" fill="currentColor"/><circle cx="9" cy="18.5" r="1.7" fill="currentColor"/><circle cx="15" cy="5.5" r="1.7" fill="currentColor"/><circle cx="15" cy="12" r="1.7" fill="currentColor"/><circle cx="15" cy="18.5" r="1.7" fill="currentColor"/>"#,
 };
 
+line_icon!(MARKER, "v-marker", "M9.5 14.5 L6 18 H11 L12.5 16.5", "M9 11 L17.5 3.5 L21 7 L13 15.5 Z", "M4 21.5 H20");
+line_icon!(NOTE, "v-note", "M4 5 H20 V16.5 H11 L6.5 20.5 V16.5 H4 Z", "M8 9 H16", "M8 12.5 H13");
 line_icon!(COPY, "v-copy", "M8 8 H20 V20 H8 Z", "M16 8 V4 H4 V16 H8");
 line_icon!(MORE, "v-more", "M5 12 V12.1", "M12 12 V12.1", "M19 12 V12.1");
 line_icon!(

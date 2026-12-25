@@ -1,19 +1,28 @@
 //! A book that's open: its pages, with what's around them kept to two thin bars.
 
-use rune::{Align, Drag, GrowthSpec, Phase, ScrollSpec, WheelEvent};
+use rune::{Align, Drag, GrowthSpec, Phase, ScrollSpec, Span, WheelEvent, rich};
+use veta_core::property::PropertyId;
 
 use super::toolbar::{opener, select};
 use super::*;
-use crate::app::Panel;
 use crate::app::home::FINISHED;
 use crate::app::reading::Side;
-use crate::reader::{Facing, Look, Paper, Reader, SIZES, Width};
+use crate::app::{Cell, Panel, Target};
+use crate::reader::{Card, Facing, Look, Paper, Reader, SIZES, Spot, Width, color_of};
 
 const BAR: f32 = 44.0;
 const FOOT: f32 = 34.0;
 const SIDE_W: f32 = 320.0;
 const LINE: f32 = 30.0;
 const HIT: f32 = 64.0;
+/// How wide a highlight's card is, and a footnote's.
+const CARD_W: f32 = 320.0;
+const NOTE_W: f32 = 400.0;
+const SELECTED_W: f32 = 330.0;
+/// The room they'd like under what they're about. With less they go over it, if there's more there.
+const CARD_H: f32 = 230.0;
+/// What's above and below a card's edges, up to the pages' own.
+const APART: f32 = 8.0;
 /// The book's own typeface, in the list of them.
 const OWN: &str = "The book's own";
 
@@ -26,7 +35,7 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
         .w_full()
         .h_full()
         .child(bar(s, reader, item, p, kit, layer))
-        .child(pages(s, reader, p))
+        .child(pages(s, reader, item, p, kit))
         .child(foot(reader, p))
 }
 
@@ -42,6 +51,9 @@ fn bar(s: &App, reader: &Reader, item: &Item, p: &Palette, kit: &Kit, layer: &mu
     let is_searching = s.reading.side == Some(Side::Search);
     let search = tool("reader-search", &rune_kit::glyphs::SEARCH, "Search in the book (Ctrl+F)", is_searching)
         .on_press(move |s: &mut App| s.show_side((!is_searching).then_some(Side::Search)));
+    let is_listing = s.reading.side == Some(Side::Highlights);
+    let marks = tool("reader-highlights", &icons::MARKER, "Highlights (H)", is_listing)
+        .on_press(|s: &mut App| s.toggle_highlights());
     let look = tool("look", &icons::LETTERS, "How pages look", s.panel == Some(Panel::Look));
     let look = opener(s, kit, layer, Panel::Look, look, &|above| look_body(s, reader, p, kit, above));
     let more = tool("reader-more", &icons::MORE, "More", s.panel == Some(Panel::Book));
@@ -71,12 +83,12 @@ fn bar(s: &App, reader: &Reader, item: &Item, p: &Palette, kit: &Kit, layer: &mu
         .fill(p.bg2)
         .child(row().w(190.0).gap(4.0).center_y().child(back_button(s, p).max_w(150.0)).children(contents))
         .child(title)
-        .child(row().w(190.0).gap(4.0).center_y().justify_end().child(search).child(look).child(more))
+        .child(row().w(190.0).gap(4.0).center_y().justify_end().child(marks).child(search).child(look).child(more))
         .child(el().pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(p.ui.alpha(0.6)))
 }
 
 /// The pages, on paper that fills the window.
-fn pages(s: &App, reader: &Reader, p: &Palette) -> El {
+fn pages(s: &App, reader: &Reader, item: &Item, p: &Palette, kit: &Kit) -> El {
     let own = *p;
     let sheets = reader.sheets.iter().enumerate().map(|(n, sheet)| {
         el().key(format!("sheet{n}"))
@@ -129,33 +141,209 @@ fn pages(s: &App, reader: &Reader, p: &Palette) -> El {
         .children(sheets.collect::<Vec<_>>())
         .child(turn("page-back", &icons::BACK, "Page before (←)", false))
         .child(turn("page-on", &icons::FORWARD, "Next page (→)", true));
-    let area = area.children(reader.selection.map(|at| selected(at, p)));
+    let notes = reader.notes.iter().map(|&(id, [x, y])| {
+        // As light as the text's own margin allows, so it doesn't draw the eye while reading.
+        let ink = s.prefs.look.paper.colors(p).1.alpha(0.55);
+        el().key(format!("note-on-{id}"))
+            .pin(Some(x - 11.0), Some(y - 11.0), None, None)
+            .size(22.0, 22.0)
+            .center()
+            .radius(4.0)
+            .hover(ink.alpha(0.14))
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("Note")
+            .on_press(move |s: &mut App| s.with_book(|r| r.set_card(Some(Card::Highlight(id)))))
+            .child(icon(&icons::NOTE, 13.0).color(ink))
+    });
+    let card = reader.card().and_then(|(card, at)| match card {
+        Card::Note(note) => Some(footnote(reader, note, at, p)),
+        Card::Highlight(id) => Some(highlighted(s, reader, s.library.item(*id)?, at, p, kit)),
+    });
+    let selection = reader.selection.filter(|_| card.is_none());
+    let area = area
+        .children(notes.collect::<Vec<_>>())
+        .children(selection.map(|at| selected(reader, at, &s.prefs.color, p)))
+        .children(card);
     match s.reading.side {
         None => area,
         // It's gone once a chapter is chosen, so it can cover the page.
         Some(Side::Contents) => area.child(contents(reader, p)),
-        // What's found has to be seen beside it.
+        // What's found has to be seen beside it, and so has what's highlighted.
         Some(Side::Search) => row().w_full().grow(1.0).min_h(0.0).child(search(reader, p)).child(area.h_full()),
+        Some(Side::Highlights) => {
+            row().w_full().grow(1.0).min_h(0.0).child(marked_list(s, item, p)).child(area.h_full())
+        }
+    }
+}
+
+/// Puts a card this wide by what it's about: under it, or over it where there's more room.
+fn beside(card: El, reader: &Reader, at: Spot, width: f32, height: f32, p: &Palette) -> El {
+    let [w, h] = reader.size();
+    let left = (at.x - width / 2.0).clamp(APART, (w - width - APART).max(APART));
+    let (over, under) = (at.top - 2.0 * APART, h - at.foot - 2.0 * APART);
+    let is_under = under >= height.min(over);
+    let card = card
+        .max_w(width)
+        .max_h(if is_under { under } else { over }.max(90.0))
+        .radius(8.0)
+        .fill(p.bg2)
+        .border(1.0, p.ui)
+        .shadow(0.0, 10.0, Color::BLACK.alpha(0.25))
+        .cursor(Cursor::Default)
+        // What's pressed on it isn't pressed on the page.
+        .on_press(|_: &mut App| {})
+        .on_wheel(|_: &mut App, _: WheelEvent, _| false);
+    match is_under {
+        true => card.pin(Some(left), Some(at.foot + APART), None, None),
+        false => card.pin(Some(left), None, None, Some(h - at.top + APART)),
     }
 }
 
 /// What can be done with the text that's selected, under it.
-fn selected([x, y]: [f32; 2], p: &Palette) -> El {
+fn selected(reader: &Reader, at: Spot, last: &str, p: &Palette) -> El {
+    let colors =
+        highlights::colors("highlight-in", None, p, |s: &mut App, color| _ = s.highlight_selected(Some(color)));
+    let note = button("highlight-note", &icons::NOTE, "Note", false, p)
+        .help(format!("Highlight it and write a note (N). H only highlights, in {}.", last.to_lowercase()))
+        .on_press(|s: &mut App, tx: &mut Tx| s.note_down(tx));
     let copy = button("copy-text", &icons::COPY, "Copy", false, p).help("Copy (Ctrl+C)").on_press(
         |s: &mut App, tx: &mut Tx| {
             tx.copy(s.reading.open.as_ref().and_then(Reader::selected).unwrap_or_default());
             s.with_book(|r| _ = r.unselect());
         },
     );
-    row()
-        .key("selected-text")
-        .pin(Some((x - 40.0).max(8.0)), Some(y + 8.0), None, None)
-        .radius(7.0)
-        .padding(4.0)
-        .fill(p.bg2)
-        .border(1.0, p.ui)
-        .shadow(0.0, 8.0, Color::BLACK.alpha(0.25))
+    let line = el().w(1.0).h(18.0).fill(p.ui);
+    let tools = row().padding(5.0).gap(6.0).center_y().child(colors).child(line).child(note).child(copy);
+    beside(tools.key("selected-text"), reader, at, SELECTED_W, 40.0, p)
+}
+
+/// What there's to a highlight: its color, and what someone wrote about it.
+fn highlighted(s: &App, reader: &Reader, item: &Item, at: Spot, p: &Palette, kit: &Kit) -> El {
+    let id = item.id;
+    let words = item.title().to_owned();
+    let copy = icon_button("mark-copy", &icons::COPY, "Copy the words", p)
+        .on_press(move |_: &mut App, tx: &mut Tx| tx.copy(words.clone()));
+    let page = icon_button("mark-page", &icons::OPEN, "Its own page, with properties", p)
+        .on_press(move |s: &mut App| s.show_item(id));
+    let remove = icon_button("mark-remove", &icons::TRASH, "Remove the highlight", p)
+        .on_press(move |s: &mut App| s.remove_highlights(&[id]));
+    let head = row()
+        .w_full()
+        .gap(2.0)
+        .center_y()
+        .child(highlights::colors("mark", Some(color_of(item)), p, move |s, color| s.recolor(id, color)))
+        .child(el().grow(1.0))
         .child(copy)
+        .child(page)
+        .child(remove);
+    let cell = Cell::Value(PropertyId::from(self::id::NOTE));
+    let editor = s.editor.as_ref().filter(|e| e.target == Target::Item(id) && e.cell == cell);
+    let note = match (editor, item.value(self::id::NOTE).texts().first()) {
+        (Some(editor), _) => row().w_full().child(properties::note_field(editor, &cell, kit)),
+        (None, note) => {
+            let ink = if note.is_some() { p.tx } else { p.tx3 };
+            let shown = note.cloned().unwrap_or_else(|| "Write a note…".to_owned());
+            let shown = text(shown).font(BODY).color(ink).wrap().shrink().min_w(0.0);
+            row()
+                .key("mark-note")
+                .w_full()
+                .px(6.0)
+                .py(5.0)
+                .radius(4.0)
+                .hover(p.ui.alpha(0.3))
+                .cursor(Cursor::Text)
+                .role("button")
+                .focusable(true)
+                .label("Edit the note")
+                .on_press(move |s: &mut App, tx: &mut Tx| s.edit_note(id, tx))
+                .child(shown)
+        }
+    };
+    let note = col().w_full().min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false }).child(note);
+    let card = col().key("highlight-card").w(CARD_W).padding(8.0).gap(6.0).child(head).child(note);
+    beside(card, reader, at, CARD_W, CARD_H, p)
+}
+
+/// A footnote where it's referred to, so nobody loses their page over it.
+fn footnote(reader: &Reader, note: &chapbook_reader::Note, at: Spot, p: &Palette) -> El {
+    let to = note.href.clone();
+    let go = text("Go to it")
+        .key("footnote-go")
+        .font(SMALL)
+        .color(p.accent)
+        .cursor(Cursor::Pointer)
+        .role("link")
+        .focusable(true)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            s.close_card();
+            s.follow_link(&to, tx);
+        });
+    let head = row()
+        .w_full()
+        .center_y()
+        .child(text(format!("Note {}", note.label)).font(SMALL).color(p.tx3).grow(1.0))
+        .child(go);
+    let paragraphs = note.paragraphs.iter().enumerate().map(|(n, runs)| {
+        let mut words = String::new();
+        let mut slanted = Vec::new();
+        for run in runs {
+            let from = words.len();
+            words.push_str(&run.text);
+            if run.italic {
+                slanted.push(Span { italic: true, ..Span::new(from, words.len()) });
+            }
+        }
+        rich(words, slanted)
+            .key(format!("footnote{n}"))
+            .font(TextStyle::new(14.0, 400.0).lh(20.0))
+            .color(p.tx)
+            .wrap()
+            .selectable(true)
+    });
+    let body = col()
+        .key("footnote-text")
+        .w_full()
+        .gap(8.0)
+        .min_h(0.0)
+        .shrink()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .children(paragraphs);
+    let card = col().key("footnote").w(NOTE_W).px(14.0).py(11.0).gap(7.0).child(head).child(body);
+    beside(card, reader, at, NOTE_W, CARD_H, p)
+}
+
+/// The book's highlights beside its pages, by chapter.
+fn marked_list(s: &App, item: &Item, p: &Palette) -> El {
+    let id = item.id;
+    let count = s.library.highlights_in(id).count();
+    let title = match count {
+        0 => "Highlights".to_owned(),
+        1 => "1 highlight".to_owned(),
+        n => format!("{n} highlights"),
+    };
+    let copy = (count > 0).then(|| {
+        icon_button("copy-highlights", &icons::COPY, "Copy them as Markdown", p)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.copy_highlights(id, tx))
+    });
+    let head = row()
+        .w_full()
+        .h(44.0)
+        .pl(16.0)
+        .pr(10.0)
+        .gap(2.0)
+        .center_y()
+        .child(text(title).key("highlight-count").font(HEADING).color(p.tx).grow(1.0))
+        .children(copy)
+        .child(close(p));
+    let rows = highlights::list("listed", s.library.highlights_in(id), 5, p);
+    let empty = (count == 0).then(|| {
+        let how = "Select some words to highlight them, or to write a note about them. They're listed here, and in a view of all your books' highlights.";
+        text(how).font(BODY).color(p.tx3).wrap().px(10.0)
+    });
+    let rows = col().key("listed-rows").w_full().px(6.0).pb(12.0).gap(1.0).children(rows).children(empty);
+    let list = col().key("listed").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
+    side("reader-marks", false, head, list.child(rows), p)
 }
 
 fn foot(reader: &Reader, p: &Palette) -> El {

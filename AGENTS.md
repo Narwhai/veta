@@ -8,13 +8,15 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
   are, `query` evaluates views, `extract` reads files and their names, `scan` looks through folders,
   `library` is the database, `library/change.rs` changes many things at once so it can be undone, and
   `library/series.rs` puts episodes and volumes in their series. An album's songs are its files.
-  `library/people.rs` works out who there is from the names on things.
+  `library/people.rs` works out who there is from the names on things, and `library/highlights.rs`
+  has what's marked in books, which are items too.
   `online` looks films and shows up on TMDB, manga up on MangaUpdates and books up on Open Library,
   and decides which one an item is.
 - `crates/veta`: the app, built with Rune. `app` is its state and everything that changes it, `view`
   draws it, `art` loads covers, posters and stills. `app/home.rs` works out what Home shows,
   `graph/` is the Graph tab's model and layout, `player/` the sound and the queue, which
-  `app/playing.rs` drives, `reader.rs` a book that's open, which `app/reading.rs` drives,
+  `app/playing.rs` drives, `reader.rs` a book that's open, with its highlights in `reader/marks.rs`, which `app/reading.rs`
+  drives,
   `app/picking.rs` is about changing several things at once, and `app/managing.rs` about a property's
   own page. The
   look and many controls come from Peri (`~/Repos/peri`).

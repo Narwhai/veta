@@ -38,7 +38,14 @@ cargo run --release -p veta
     leads back to where you were.
   - *Aa* sets the size, typeface, spacing, width and paper, for every book. Ctrl+= and Ctrl+- change
     the size.
-  - Drag to select text, or double-click a word, and copy it.
+  - Drag to select text, or double-click a word. Then pick a color to highlight it, or press N to
+    write a note about it. H highlights in the color you used last. Press a highlight to change it,
+    and H with nothing selected lists all of them beside the page.
+  - A footnote shows right where it's referred to, and only leads to the notes if you ask it to.
+- **Highlights** are listed on their book's page and in a view of their own, which filters, sorts and
+  groups them like anything else. They can have a rating or your own properties, and be copied as
+  Markdown with their notes. They're in Veta's library and not in the file, and stay with the
+  book when its file is replaced by another edition.
 - **Albums** are one card each, with their songs on their page, put together by their tags. They play
   here, without gaps between songs. Right-click an album or a song for *Play next* or *Play after*,
   which put it right after what's playing or at the end of the queue. If you have

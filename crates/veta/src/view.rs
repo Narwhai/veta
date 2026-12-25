@@ -5,6 +5,7 @@ mod films;
 mod filters;
 mod graph;
 mod header;
+mod highlights;
 mod home;
 mod item;
 mod managing;
@@ -175,6 +176,7 @@ fn type_icon(t: ItemType) -> &'static Icon {
         ItemType::Audio => &icons::AUDIO,
         ItemType::Game => &icons::GAME,
         ItemType::Person => &icons::PERSON,
+        ItemType::Highlight => &icons::MARKER,
     }
 }
 
@@ -195,6 +197,7 @@ fn byline(s: &App, item: &Item) -> String {
         ItemType::Game => vec![shown(id::PLATFORM, Kind::Text), shown(id::YEAR, Kind::Number)],
         // Their page says the rest.
         ItemType::Person => vec![item.value(id::ROLE).texts().first().cloned(), works_of(item)],
+        ItemType::Highlight => vec![Some(highlights::source(item))],
     };
     parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
 }
@@ -217,6 +220,9 @@ fn subjects<'a>(s: &'a App, item: &'a Item) -> Vec<Subject<'a>> {
         let face = person.portrait.as_deref().map(|path| Subject::Film(path, Size::Poster));
         let last = person.works.first().and_then(|(_, work)| s.library.item(*work));
         return face.into_iter().chain(last.into_iter().flat_map(|work| subjects(s, work))).collect();
+    }
+    if let Some(highlight) = &item.highlight {
+        return s.library.item(highlight.book).map(|book| subjects(s, book)).unwrap_or_default();
     }
     let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
     // A book's own cover is the one someone has, and a comic's first page is larger than any.

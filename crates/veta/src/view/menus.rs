@@ -21,6 +21,31 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
         })
     }
     let built = match menu {
+        Menu::Item(id) if s.picked.contains(&id) && s.picked.len() > 1 && highlights::is_one(s, id) => built
+            .group_label(format!("{} picked", s.picked.len()))
+            .item(item("Edit properties…", |s, _| s.show_picked()))
+            .separator()
+            .item(item("Remove them", |s, _| {
+                let picked: Vec<_> = s.picked.iter().copied().collect();
+                s.remove_highlights(&picked);
+            }))
+            .separator()
+            .item(item("Leave this one out", move |s, _| s.toggle_pick(id)))
+            .item(item("Pick none", |s, _| s.stop_picking())),
+        Menu::Item(id) if highlights::is_one(s, id) => {
+            let Some(found) = s.library.item(id) else { return };
+            let words = found.title().to_owned();
+            let label: String = words.chars().take(40).collect();
+            built
+                .group_label(if label.len() < words.len() { format!("{label}…") } else { label })
+                .item(item("Read it in the book", move |s, _| s.read_at(id)))
+                .item(item("Copy", move |_, tx| tx.copy(words.clone())))
+                .separator()
+                .item(item("Open its page", move |s, _| s.show_item(id)))
+                .item(item("Pick", move |s, _| s.toggle_pick(id)).disabled(s.picked.contains(&id)))
+                .separator()
+                .item(item("Remove", move |s, _| s.remove_highlights(&[id])))
+        }
         Menu::Item(id) if s.picked.contains(&id) && s.picked.len() > 1 => {
             let status = |status: &'static str, word: &str| {
                 item(&format!("Mark as {word}"), move |s, _| {

@@ -9,6 +9,7 @@ use veta_core::property::{Origin, Property, PropertyId};
 
 use super::*;
 use crate::app::{Cell, Editor, Menu, Target};
+use crate::reader::color_of;
 
 const NAME_W: f32 = 132.0;
 pub const CELL_H: f32 = 28.0;
@@ -88,15 +89,21 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
         Some(Source::Name) => "Guessed from the file's name",
         Some(Source::Parts) if item.is_series() => "From what's in it",
         Some(Source::Parts) if item.person.is_some() => "From what names them",
+        Some(Source::Parts) if item.highlight.is_some() => "As it was marked",
         Some(Source::Parts) => "From its series",
         Some(Source::Computed) => "Worked out by Veta",
         _ => "Not set",
     };
     let detail = format!("{} · {from}", property.kind.label());
-    let name = match item.person.is_some() && id.as_str() == self::id::TITLE {
-        // Nobody has a title.
-        true => el().w(NAME_W).child(text("Name").font(BODY).color(p.tx3).pt(5.0).help(detail)),
-        false => name_of(property, &detail, p),
+    // Nobody has a title, and neither do words.
+    let own = match item.item_type {
+        ItemType::Person => Some("Name"),
+        ItemType::Highlight => Some("Text"),
+        _ => None,
+    };
+    let name = match own.filter(|_| id.as_str() == self::id::TITLE) {
+        Some(own) => el().w(NAME_W).child(text(own).font(BODY).color(p.tx3).pt(5.0).help(detail)),
+        None => name_of(property, &detail, p),
     };
     let value = match editor.filter(|e| e.cell == cell) {
         Some(e) if property.kind == Kind::Notes => note_field(e, &cell, kit),
@@ -106,6 +113,11 @@ fn line(item: &Item, property: &Property, editor: Option<&Editor>, p: &Palette, 
             col().grow(1.0).gap(4.0).children(chips).child(row().w_full().child(field(e, "Add a value…", kit)))
         }
         Some(e) => row().grow(1.0).child(field(e, property.kind.placeholder(), kit)),
+        None if id.as_str() == self::id::COLOR => {
+            let highlight = item.id;
+            let dots = highlights::colors("color", Some(color_of(item)), p, move |s, c| s.recolor(highlight, c));
+            row().h(CELL_H).pl(2.0).center_y().child(dots)
+        }
         None => at_rest(item, property, p).on_press(move |s: &mut App, tx: &mut Tx| open(s, target, cell.clone(), tx)),
     };
     // Going back is offered where there's something to go back to, or nothing at all.

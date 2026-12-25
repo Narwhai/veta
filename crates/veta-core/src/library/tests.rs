@@ -406,7 +406,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&library), ["One", "Two"]);
     let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
-    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-7")).expect("a copy");
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-8")).expect("a copy");
     let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
 
@@ -1130,4 +1130,147 @@ fn tmdb_tells_two_of_one_name_apart_and_says_who_they_are() {
         (&text("An American director."), Some(Source::Online))
     );
     assert_eq!(mann.value(id::ALSO_KNOWN_AS).texts(), ["마이클 만"]);
+}
+
+/// Marks some words in an item's first file.
+fn mark(library: &mut Library, item: ItemId, text: &str, at: f64) -> ItemId {
+    let file = library.item(item).unwrap().files[0].id;
+    let chapter = Some(format!("Part {}", (at * 10.0) as u32));
+    let marked = Marked { text: text.into(), chapter, at, place: format!("{{{at}}}"), color: "Yellow".into() };
+    library.highlight(file, marked).unwrap().0
+}
+
+fn marks(library: &Library) -> Vec<&str> {
+    library.highlights().iter().map(Item::title).collect()
+}
+
+#[test]
+fn highlights_are_items_that_come_from_their_book() {
+    let place = Place::new();
+    place.book("books/b.epub", "Solenoid", "Mircea Cărtărescu", "");
+    place.book("books/a.epub", "Orbital", "Samantha Harvey", "");
+    let mut library = place.library();
+    let [orbital, solenoid] = [0, 1].map(|n| library.items()[n].id);
+    let late = mark(&mut library, solenoid, "The last words.", 0.9);
+    mark(&mut library, solenoid, "The first.\n\nAnd more.", 0.1);
+    mark(&mut library, orbital, "Earth.", 0.5);
+    assert_eq!(marks(&library), ["Earth.", "The first.\n\nAnd more.", "The last words."], "by book, then in order");
+    assert_eq!(library.highlights_in(solenoid).count(), 2);
+    assert_eq!(library.item(solenoid).unwrap().value(id::HIGHLIGHTS), &Value::Number(2.0));
+
+    let found = library.item(late).unwrap();
+    assert_eq!(found.highlight.as_ref().map(|h| (h.book, h.at, h.place.as_str())), Some((solenoid, 0.9, "{0.9}")));
+    let shown = |l: &Library, p: &str| l.catalog().get(&p.into()).unwrap().kind.display(l.item(late).unwrap().value(p));
+    for (property, value) in [
+        (id::BOOK, "Solenoid"),
+        (id::AUTHOR, "Mircea Cărtărescu"),
+        (id::CHAPTER_TITLE, "Part 9"),
+        (id::COLOR, "Yellow"),
+        (id::TYPE, "Highlight"),
+    ] {
+        assert_eq!(shown(&library, property), value);
+    }
+
+    // They go by what the book is called now, and don't count as someone's works.
+    library.set(solenoid, &id::TITLE.into(), &["A Solenoid".into()]).unwrap();
+    library.set(solenoid, &id::AUTHOR.into(), &["M. Cărtărescu".into()]).unwrap();
+    assert_eq!((shown(&library, id::BOOK), shown(&library, id::AUTHOR)), ("A Solenoid".into(), "M. Cărtărescu".into()));
+    let author = library.people().iter().find(|p| p.title() == "M. Cărtărescu").unwrap();
+    assert_eq!(author.value(id::WORKS), &Value::Number(1.0));
+
+    // Only a view that asks for them has them.
+    let count = |types: &[ItemType]| {
+        evaluate(&View::new("V", types.to_vec()), library.catalog(), library.all(), "").order.len()
+    };
+    assert_eq!((count(&[]), count(&[ItemType::Highlight]), count(&[ItemType::Book])), (2, 3, 2));
+    drop(library);
+    let library = place.open();
+    assert_eq!(library.highlights().len(), 3);
+    assert_eq!(shown(&library, id::BOOK), "A Solenoid");
+}
+
+#[test]
+fn a_highlight_has_a_note_a_color_and_whatever_else() {
+    let place = Place::new();
+    place.book("books/a.epub", "Orbital", "Samantha Harvey", "");
+    let mut library = place.library();
+    let book = library.items()[0].id;
+    let one = mark(&mut library, book, "Earth.", 0.5);
+    let two = mark(&mut library, book, "Sixteen sunrises.", 0.2);
+    let set = |l: &mut Library, items: &[ItemId], property: &str, value: &str| {
+        l.change(items, &property.into(), Change::Set(&[value.into()]))
+    };
+    set(&mut library, &[one], id::NOTE, "From above.\nAll of it.").unwrap();
+    let recolored = set(&mut library, &[one, two], id::COLOR, "blue").unwrap();
+    assert_eq!(recolored.items, 2);
+    let color = |l: &Library, i: ItemId| l.item(i).unwrap().value(id::COLOR).clone();
+    assert_eq!(color(&library, two), Value::Text("Blue".into()), "as it's named");
+    assert!(set(&mut library, &[one], id::COLOR, "Urgent").unwrap_err().to_string().contains("Yellow, Green"));
+    library.undo(&recolored).unwrap();
+    assert_eq!(color(&library, one), Value::Text("Yellow".into()));
+    let topic = library.define("Topic", Kind::List, &[]).unwrap();
+    library.change(&[one], &topic, Change::Add("Space")).unwrap();
+
+    // The book's author is the book's to change.
+    let before = set(&mut library, &[one], id::AUTHOR, "Someone").unwrap();
+    assert_eq!(before.items, 0);
+    library.rename_value(&id::AUTHOR.into(), "Samantha Harvey", "S. Harvey").unwrap();
+    assert!(library.item(one).unwrap().edited.iter().all(|p| p.as_str() != id::AUTHOR));
+    assert_eq!(library.item(one).unwrap().value(id::AUTHOR).texts(), ["S. Harvey"]);
+
+    let text = library.highlights_as_markdown(book);
+    assert_eq!(
+        text,
+        "# Orbital\n\nS. Harvey\n\n## Part 2\n\n> Sixteen sunrises.\n\n## Part 5\n\n> Earth.\n\nFrom above.\nAll of it.\n"
+    );
+    let json = library.export().unwrap();
+    assert_eq!(json["highlights"][1]["text"], "Earth.");
+    assert_eq!(json["highlights"][1]["values"]["note"], "From above.\nAll of it.");
+    assert_eq!(json["highlights"][1]["in"], json["items"][0]["id"]);
+}
+
+#[test]
+fn removing_a_highlight_can_be_undone_with_all_it_had() {
+    let place = Place::new();
+    place.book("books/a.epub", "Orbital", "Samantha Harvey", "");
+    let mut library = place.library();
+    let book = library.items()[0].id;
+    let one = mark(&mut library, book, "Earth.", 0.5);
+    library.change(&[one], &id::NOTE.into(), Change::Set(&["From above.".into()])).unwrap();
+    let before = library.remove_highlights(&[one, book]).unwrap();
+    assert_eq!((before.items, library.highlights().len(), library.items().len()), (1, 0, 1), "only highlights go");
+    assert!(library.items()[0].value(id::HIGHLIGHTS).is_none());
+    library.undo(&before).unwrap();
+    assert_eq!(library.item(one).unwrap().value(id::NOTE), &Value::Text("From above.".into()));
+
+    // Taking back that it was made takes it away.
+    let file = library.items()[0].files[0].id;
+    let marked = Marked { text: "Again".into(), color: "Pink".into(), ..Marked::default() };
+    let (id, before) = library.highlight(file, marked).unwrap();
+    assert_eq!(library.item(id).unwrap().value(id::COLOR), &Value::Text("Pink".into()));
+    library.undo(&before).unwrap();
+    assert_eq!(marks(&library), ["Earth."]);
+    assert!(library.highlight(file, Marked::default()).is_err(), "there has to be something");
+}
+
+#[test]
+fn highlights_go_where_their_file_goes() {
+    let place = Place::new();
+    place.book("books/a.epub", "Orbital", "Samantha Harvey", "");
+    place.book("books/b.epub", "Orbital: A Novel", "Harvey", "<dc:date>2023</dc:date>");
+    let mut library = place.library();
+    let [one, other] = [0, 1].map(|n| library.items()[n].id);
+    mark(&mut library, one, "In one.", 0.5);
+    mark(&mut library, other, "In the other.", 0.1);
+    let merged = library.merge(one, other).unwrap();
+    assert_eq!(library.highlights_in(one).map(Item::title).collect::<Vec<_>>(), ["In the other.", "In one."]);
+    library.unmerge(&merged).unwrap();
+    assert_eq!(library.highlights_in(other).map(Item::title).collect::<Vec<_>>(), ["In the other."]);
+
+    // They're gone with the folder, and back with it.
+    let root = library.roots()[0].id;
+    library.remove_root(root).unwrap();
+    assert!(library.highlights().is_empty() && library.items().is_empty());
+    library.add_root(&place.path("books")).unwrap();
+    assert_eq!(library.highlights().len(), 2);
 }

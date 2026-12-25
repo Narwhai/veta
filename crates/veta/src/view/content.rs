@@ -163,6 +163,9 @@ pub struct Look {
 
 /// An item as a card.
 pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
+    if item.highlight.is_some() {
+        return highlights::card(s, key, item, look, p);
+    }
     let Look { width, ratio, is_listed, under } = look;
     let id = item.id;
     let under = under.unwrap_or_else(|| byline(s, item));

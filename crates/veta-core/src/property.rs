@@ -37,10 +37,12 @@ pub enum ItemType {
     Game,
     /// Someone the others name, or a group of them. They have no files.
     Person,
+    /// Words someone marked in a book.
+    Highlight,
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 13] = [
+    pub const ALL: [ItemType; 14] = [
         ItemType::Book,
         ItemType::Document,
         ItemType::Movie,
@@ -54,6 +56,7 @@ impl ItemType {
         ItemType::Audio,
         ItemType::Game,
         ItemType::Person,
+        ItemType::Highlight,
     ];
 
     pub fn label(self) -> &'static str {
@@ -71,6 +74,7 @@ impl ItemType {
             ItemType::Audio => "Audio",
             ItemType::Game => "Game",
             ItemType::Person => "Person",
+            ItemType::Highlight => "Highlight",
         }
     }
 
@@ -90,6 +94,7 @@ impl ItemType {
             ItemType::Audio => "Audio",
             ItemType::Game => "Games",
             ItemType::Person => "People",
+            ItemType::Highlight => "Highlights",
         }
     }
 
@@ -109,6 +114,7 @@ impl ItemType {
             ItemType::Audio => "audio",
             ItemType::Game => "game",
             ItemType::Person => "person",
+            ItemType::Highlight => "highlight",
         }
     }
 
@@ -128,6 +134,12 @@ impl ItemType {
     /// Whether it's listened to.
     pub fn is_heard(self) -> bool {
         matches!(self, ItemType::Album | ItemType::Audiobook | ItemType::Audio)
+    }
+
+    /// Whether its picture is as wide as it's high: a sleeve, a game's icon, a face. Or a few lines of
+    /// text, which is what a highlight looks like.
+    pub fn is_square(self) -> bool {
+        self.is_heard() || matches!(self, ItemType::Game | ItemType::Person | ItemType::Highlight)
     }
 
     /// Whether it's watched, on a screen that's wide.
@@ -205,12 +217,17 @@ const STATUSES: [&str; 4] = ["Planned", "In progress", "Finished", "Dropped"];
 impl Property {
     /// Values worth offering whether or not anything has them.
     pub fn suggestions(&self) -> &'static [&'static str] {
-        if self.id.as_str() == id::STATUS { &STATUSES } else { &[] }
+        match self.id.as_str() {
+            id::STATUS => &STATUSES,
+            id::COLOR => &crate::COLORS,
+            _ => &[],
+        }
     }
 
     /// Whether it's about one thing alone, so no two share a value: a title, an ISBN.
     pub fn is_own(&self) -> bool {
-        const OWN: [&str; 13] = [
+        const OWN: [&str; 14] = [
+            id::NOTE,
             id::ALSO_KNOWN_AS,
             id::SERIAL,
             id::VERSION,
@@ -230,16 +247,29 @@ impl Property {
 
     /// Whether its values are names that things share, so one can be renamed on all of them.
     pub fn has_names(&self) -> bool {
-        matches!(self.kind, Kind::Text | Kind::List) && self.origin != Origin::Computed && !self.is_own()
+        // There are only so many colors.
+        let is_free = !self.is_own() && self.id.as_str() != id::COLOR;
+        matches!(self.kind, Kind::Text | Kind::List) && self.origin != Origin::Computed && is_free
     }
 
     pub fn applies_to(&self, t: ItemType) -> bool {
         // What's for everything is mostly for things.
-        const OF_PEOPLE: [&str; 5] = [id::TITLE, id::RATING, id::DESCRIPTION, id::TYPE, id::ADDED];
-        if t == ItemType::Person && self.types.is_empty() && self.origin != Origin::Custom {
-            return OF_PEOPLE.contains(&self.id.as_str());
+        const OF_ALL: [&str; 4] = [id::TITLE, id::RATING, id::TYPE, id::ADDED];
+        if self.types.is_empty() && self.origin != Origin::Custom {
+            let is_said = OF_ALL.contains(&self.id.as_str());
+            match t {
+                ItemType::Person => return is_said || self.id.as_str() == id::DESCRIPTION,
+                ItemType::Highlight => return is_said,
+                _ => {}
+            }
         }
         self.types.is_empty() || self.types.contains(&t)
+    }
+
+    /// Whether it can be changed on one. Who wrote what's highlighted is for its book to say.
+    pub fn is_typed_on(&self, t: ItemType) -> bool {
+        let is_the_books = t == ItemType::Highlight && self.id.as_str() == id::AUTHOR;
+        self.origin != Origin::Computed && self.applies_to(t) && !is_the_books
     }
 }
 
@@ -307,6 +337,14 @@ pub mod id {
     /// The types of those things.
     pub const APPEARS_IN: &str = "appears_in";
     pub const ALSO_KNOWN_AS: &str = "also_known_as";
+    /// What someone wrote about words they marked.
+    pub const NOTE: &str = "note";
+    pub const COLOR: &str = "color";
+    /// The title of the book a highlight is in.
+    pub const BOOK: &str = "book";
+    pub const CHAPTER_TITLE: &str = "chapter_title";
+    /// How many highlights a book has.
+    pub const HIGHLIGHTS: &str = "highlights";
     pub const BORN: &str = "born";
     pub const DIED: &str = "died";
     pub const BIRTHPLACE: &str = "birthplace";
@@ -326,7 +364,9 @@ pub mod id {
 }
 
 fn builtins() -> Vec<Property> {
-    use ItemType::{Album, Audio, Audiobook, Book, Comic, Document, Episode, Game, Movie, Person, Show, Video, Volume};
+    use ItemType::{
+        Album, Audio, Audiobook, Book, Comic, Document, Episode, Game, Highlight, Movie, Person, Show, Video, Volume,
+    };
     use Kind::{Date, Duration, List, Notes, Number, Size, Text};
     use Origin::{Builtin, Computed};
     const SCREEN: &[ItemType] = &[Movie, Show, Episode, Video];
@@ -338,11 +378,15 @@ fn builtins() -> Vec<Property> {
     const TIMED: &[ItemType] = &[Movie, Show, Episode, Video, Album, Audiobook, Audio];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 69] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 74] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
         (id::ENGLISH_TITLE, "English title", Text, Builtin, FILM),
         (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Book, Audiobook, Movie, Show, Episode, Comic]),
-        (id::AUTHOR, "Author", List, Builtin, WRITTEN),
+        (id::NOTE, "Note", Notes, Builtin, &[Highlight]),
+        (id::COLOR, "Color", Text, Builtin, &[Highlight]),
+        (id::BOOK, "Book", Text, Computed, &[Highlight]),
+        (id::CHAPTER_TITLE, "Chapter title", Text, Computed, &[Highlight]),
+        (id::AUTHOR, "Author", List, Builtin, &[Book, Document, Comic, Volume, Audiobook, Highlight]),
         (id::ARTIST, "Artist", List, Builtin, &[Comic, Volume, Album, Audio]),
         (id::GUEST, "Guest artist", List, Builtin, &[Album, Audio]),
         (id::NARRATOR, "Narrator", List, Builtin, &[Audiobook]),
@@ -397,6 +441,7 @@ fn builtins() -> Vec<Property> {
         (id::PARTS, "Parts", Number, Computed, &[Show, Comic]),
         (id::PARTS_FINISHED, "Parts finished", Number, Computed, &[Show, Comic]),
         (id::PAGES, "Pages", Number, Computed, PAPER),
+        (id::HIGHLIGHTS, "Highlight count", Number, Computed, &[Book, Document]),
         (id::TRACKS, "Tracks", Number, Computed, &[Album, Audiobook]),
         (id::DURATION, "Duration", Duration, Computed, TIMED),
         (id::RESOLUTION, "Resolution", Text, Computed, SCREEN),

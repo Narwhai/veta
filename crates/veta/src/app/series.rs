@@ -105,7 +105,7 @@ impl App {
 
     /// The types something can be changed to: what a file of its kind can be.
     pub fn types_for(&self, item: &Item) -> Vec<ItemType> {
-        if item.is_series() || item.person.is_some() {
+        if item.is_series() || item.person.is_some() || item.highlight.is_some() {
             return Vec::new();
         }
         let has = |format: &str| item.value(id::FORMAT).texts().iter().any(|f| f == format);

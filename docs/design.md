@@ -81,7 +81,7 @@ dates when loaded. A date is as precise as its source: a year, a month or a day.
 ## Storage
 
 - `library.db` (SQLite) is the source of truth: folders, items, files, edits, properties, views,
-  matches and openings.
+  matches, openings, places and highlights.
   File paths are relative to their folder, so moving a library is moving its folders.
 - `cache.db` holds what reading each file gave, by fingerprint, its cover or still, and what TMDB
   said about films, with their posters. Deleting it only costs the time to get them again.
@@ -306,7 +306,7 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. Highlights and notes in books. Then reading comics and PDFs, and watching films.
+1. Reading comics and PDFs, then watching films.
 2. Calibre import.
 3. Covers and details for games. libretro has covers on GitHub and needs no key; IGDB knows more, but
    each person would need a key of their own.
@@ -346,5 +346,23 @@ line, floats that shrink to fit, and margins at the start of a chapter. Still mi
 - hyphenation in other languages than English
 - vertical text
 
-Next for reading: highlights and notes, in a table of their own so views can list them, and footnotes
-in a popover instead of a jump.
+**Highlights** are items, so views, filters, properties, picking and undo work on them as on anything
+else, and a note and a color are two of their properties. Their rows in `highlights` say what can't
+be edited: the file, the words and where they are. Like places they're kept by file and never by
+item, so they go along when copies are merged or split. In memory they come last, after things and
+people, and are put together again whenever a book changes, since they go by its title and authors.
+Views that don't name types leave them out.
+
+A highlight in the file it was made in is where its characters are counted. In any other, its
+neighbors lead near it and its own words are looked for from there, whatever their spaces,
+hyphens and quotes. One that isn't found is still listed, but not painted. It takes all of a word
+that a selection cuts.
+
+Going to a highlight, a search result or a note is only a look: the place in the book stays where it
+was until three pages are turned from there.
+
+**Footnotes.** Hardly any book marks its notes as EPUB has it, so a link is taken for one when it's a
+number or a sign that doesn't start its paragraph, and leads to text that starts with the same one, is
+that far down a numbered list, or links back. Over the 78 books that finds 5,500 notes and, as far as
+samples of each could tell, none of the page numbers in their indexes. What isn't sure is followed as
+a link.

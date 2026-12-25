@@ -35,6 +35,9 @@ pub struct Palette {
     pub tabs: [Color; 3],
 }
 
+/// What words are marked with, in the order of [`veta_core::COLORS`].
+pub const HIGHLIGHTS: [u32; 5] = [0xfacc15, 0x4ade80, 0x60a5fa, 0xf472b6, 0xa78bfa];
+
 /// `0xRRGGBB` in sRGB to Rune's linear colour.
 fn rgb(hex: u32) -> Color {
     let channel = |shift: u32| srgb_decode(((hex >> shift) & 0xff) as f32 / 255.0);
@@ -42,6 +45,11 @@ fn rgb(hex: u32) -> Color {
 }
 
 impl Palette {
+    /// A highlight's colour, by its place among them.
+    pub fn highlight(&self, color: usize) -> Color {
+        rgb(HIGHLIGHTS[color.min(HIGHLIGHTS.len() - 1)])
+    }
+
     /// A type's own colour, for telling things apart on the graph.
     pub fn of_type(&self, item_type: ItemType) -> Color {
         let (dark, light) = match item_type {
@@ -56,6 +64,7 @@ impl Palette {
             ItemType::Audio => (0xa3e635, 0x4d7c0f),
             ItemType::Game => (0xc084fc, 0x7e22ce),
             ItemType::Person => (0xa1a1aa, 0x52525b),
+            ItemType::Highlight => (0xfacc15, 0xa16207),
         };
         rgb(if self.dark { dark } else { light })
     }

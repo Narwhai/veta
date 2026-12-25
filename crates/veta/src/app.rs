@@ -663,6 +663,7 @@ impl App {
     /// After anything in the library changed.
     pub fn library_changed(&mut self) {
         self.welcome_people();
+        self.welcome_highlights();
         self.counts = vec![0; self.views.len()];
         (0..self.views.len()).for_each(|i| self.count(i));
         let library = &self.library;
@@ -699,10 +700,7 @@ impl App {
         self.shown = evaluate(self.view(), self.library.catalog(), self.library.all(), &self.search.text);
         let types = &self.view().types;
         self.shape = match types.is_empty() {
-            // A game shows its icon, and a person their face.
-            false if types.iter().all(|t| t.is_heard() || matches!(t, ItemType::Game | ItemType::Person)) => {
-                Shape::Square
-            }
+            false if types.iter().all(|t| t.is_square()) => Shape::Square,
             false if types.iter().all(|t| t.is_watched()) && !self.has_posters() => Shape::Wide,
             _ => Shape::Portrait,
         };
@@ -913,6 +911,9 @@ impl App {
     /// series opens what's next in it.
     pub fn open(&mut self, id: ItemId) {
         let id = self.file_item(id);
+        if self.library.item(id).is_some_and(|i| i.highlight.is_some()) {
+            return self.read_at(id);
+        }
         if self.library.item(id).is_some_and(|i| self.plays(i)) {
             return self.play_or_pause(id);
         }

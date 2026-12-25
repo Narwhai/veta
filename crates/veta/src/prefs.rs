@@ -35,6 +35,10 @@ pub struct Prefs {
     pub graph: Saved,
     /// Whether a view of everyone was made once.
     pub people: bool,
+    /// The same of every highlight.
+    pub highlights: bool,
+    /// What words were highlighted in last.
+    pub color: String,
     /// Someone's own key for TMDB, empty without one.
     pub tmdb_key: String,
 }
@@ -47,7 +51,7 @@ impl Prefs {
     /// Nothing reaches the disk: tests and headless runs. They're mostly about the library, so
     /// that's where they start.
     pub fn memory() -> Prefs {
-        Prefs { tab: Tab::Library, people: true, ..Prefs::from(Store::memory()) }
+        Prefs { tab: Tab::Library, people: true, highlights: true, ..Prefs::from(Store::memory()) }
     }
 
     fn from(store: Store) -> Prefs {
@@ -60,7 +64,8 @@ impl Prefs {
         let view = text("view").and_then(|id| ViewId::parse(&id));
         let tab = text("tab").and_then(|id| Tab::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let asked = Service::ALL.map(|s| text(service_key(s)).map(|on| on == "on"));
-        let people = text("people").is_some();
+        let (people, highlights) = (text("people").is_some(), text("highlights").is_some());
+        let color = text("highlight_color").filter(|c| veta_core::COLORS.contains(&c.as_str()));
         let volume = text("volume").and_then(|v| v.parse().ok()).filter(|v| (0.0..=1.0).contains(v));
         let is_queue_pinned = text("queue").is_some_and(|q| q == "pinned");
         let graph = text("graph").map(|line| Saved::read(&line)).unwrap_or_default();
@@ -78,6 +83,8 @@ impl Prefs {
             is_queue_pinned,
             graph,
             people,
+            highlights,
+            color: color.unwrap_or_else(|| veta_core::COLORS[0].to_owned()),
             tmdb_key,
             store,
         }
@@ -103,6 +110,8 @@ impl Prefs {
         }
         entries.push(("titles", self.titles.id().to_owned()));
         entries.extend(self.people.then(|| ("people", "welcomed".to_owned())));
+        entries.extend(self.highlights.then(|| ("highlights", "welcomed".to_owned())));
+        entries.push(("highlight_color", self.color.clone()));
         entries.push(("graph", self.graph.line()));
         entries.push(("volume", self.volume.to_string()));
         entries.extend(serde_json::to_string(&self.look).ok().map(|look| ("look", look)));
@@ -122,5 +131,25 @@ pub fn service_key(service: Service) -> &'static str {
         Service::Tmdb => "films",
         Service::MangaUpdates => "comics",
         Service::OpenLibrary => "books",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_set_is_there_the_next_time() {
+        let mut prefs = Prefs::from(Store::memory());
+        assert!(!prefs.people && !prefs.highlights);
+        assert_eq!(prefs.color, veta_core::COLORS[0]);
+        (prefs.people, prefs.highlights) = (true, true);
+        (prefs.color, prefs.volume, prefs.tab) = ("Green".to_owned(), 0.25, Tab::Graph);
+        prefs.look.size = 1.5;
+        prefs.save();
+        let again = Prefs::from(prefs.store);
+        assert!(again.people && again.highlights, "a view that was deleted doesn't come back");
+        assert_eq!((again.color.as_str(), again.volume, again.look.size), ("Green", 0.25, 1.5));
+        assert!(again.tab == Tab::Graph);
     }
 }

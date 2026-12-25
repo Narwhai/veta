@@ -10,6 +10,7 @@ use veta_core::query::{Direction, Sort};
 
 use super::*;
 use crate::app::{Menu, Widths};
+use crate::reader::color_of;
 
 pub const ROW_H: f32 = 36.0;
 pub const PAD: f32 = 12.0;
@@ -54,6 +55,9 @@ fn columns(s: &App) -> impl Iterator<Item = &Property> {
     shown.filter_map(|c| s.library.catalog().get(&c))
 }
 
+/// A color's dot, and what's between it and its name.
+const DOT_W: f32 = 17.0;
+
 /// What each column needs to show its rows whole.
 pub fn fits(s: &App) -> Rc<Widths> {
     if let Some((_, fits)) = s.fits.borrow().as_ref().filter(|(version, _)| *version == s.version) {
@@ -68,6 +72,8 @@ pub fn fits(s: &App) -> Rc<Widths> {
         }
         let measure = |t: &str, font| rune::text::measure(t, &[], font, None).0;
         let content = texts.iter().map(|t| measure(t, cell_font(property.kind))).fold(0.0, f32::max);
+        // A color has a dot before it.
+        let content = if property.id.as_str() == self::id::COLOR { content + DOT_W } else { content };
         // The name with room for its arrow.
         (content.max(measure(&property.name, HEADER) + 14.0) + FIT_PAD).ceil().clamp(MIN_W, cap(property))
     };
@@ -84,7 +90,8 @@ fn sized(e: El, property: &Property, widths: &Widths, fits: &Widths) -> El {
         Some(&w) => e.w(w),
         None if grows(property.kind) => {
             let most = if property.id.as_str() == id::TITLE { cap(property).max(fit) } else { fit };
-            e.min_w(floor(property, fit)).max_w(most).grow(fit)
+            // From nothing, so a long text takes no more than its column's name over it does.
+            e.w(0.0).min_w(floor(property, fit)).max_w(most).grow(fit)
         }
         None => e.w(fit),
     }
@@ -239,6 +246,8 @@ pub fn item_row(s: &App, key: String, item: &Item, n: usize, is_selected: bool, 
             None if is_title => item.title().to_owned(),
             content => content.unwrap_or_default(),
         };
+        // A highlight can have several paragraphs, and a row has one line.
+        let content = if content.contains('\n') { content.replace('\n', " ") } else { content };
         let ink = match (is_title, s.library.is_available(item)) {
             (true, true) => p.tx,
             (true, false) => p.tx3,
@@ -247,6 +256,14 @@ pub fn item_row(s: &App, key: String, item: &Item, n: usize, is_selected: bool, 
         let cell =
             marked(text(content.clone()), &content, &words, p).font(cell_font(column.kind)).color(ink).truncate();
         let cell = if is_number(column.kind) { cell.align(Align::End) } else { cell };
+        let is_color = column.id.as_str() == self::id::COLOR && item.highlight.is_some();
+        let cell = match is_color {
+            true => {
+                let dot = el().size(10.0, 10.0).radius(5.0).fill(p.highlight(color_of(item)));
+                row().gap(DOT_W - 10.0).center_y().child(dot).child(cell.shrink())
+            }
+            false => cell,
+        };
         r = r.child(sized(cell, column, &s.view().widths, &fits).key(format!("cell-{}", column.id.as_str())));
     }
     r

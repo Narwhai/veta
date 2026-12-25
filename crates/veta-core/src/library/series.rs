@@ -115,8 +115,11 @@ impl Library {
 
     /// Whether any file of an item, or of its parts, was there at the last scan.
     pub fn is_available(&self, item: &Item) -> bool {
-        // Someone is always there.
-        item.person.is_some() || item.is_available() || self.children(item).any(Item::is_available)
+        // Someone is always there, and so is what was marked in a book.
+        item.person.is_some()
+            || item.highlight.is_some()
+            || item.is_available()
+            || self.children(item).any(Item::is_available)
     }
 }
 

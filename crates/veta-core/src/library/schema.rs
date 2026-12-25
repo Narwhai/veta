@@ -9,7 +9,7 @@ use super::{Error, Result, films, unix_now, write_view};
 use crate::property::ItemType;
 use crate::query::View;
 
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 
 pub(super) const V1: &str = "
 -- A removed folder stays, inactive, with its files: nothing typed is lost with it.
@@ -104,6 +104,22 @@ const V7: &str = "
 ALTER TABLE places ADD COLUMN words TEXT;
 PRAGMA user_version = 7;";
 
+const V8: &str = "
+-- What someone marked in a book, by file since copies differ. Each is an item too, so it can have
+-- properties. The words are here, so it says them without the file and is found in another copy.
+-- `at` is how far through the book it is, and `place` is what the reader finds it by.
+CREATE TABLE highlights (
+    item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    at REAL NOT NULL,
+    text TEXT NOT NULL,
+    chapter TEXT,
+    color TEXT NOT NULL,
+    place TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX highlights_file ON highlights(file);
+PRAGMA user_version = 8;";
+
 /// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
 /// back for the JSON copy that goes with it.
 pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
@@ -127,7 +143,7 @@ pub(super) fn prepare(db: &mut Connection) -> Result<()> {
     if version > VERSION {
         return Err("This library needs a newer version of Veta.".into());
     }
-    for step in [V1, V2, V3, V4, V5, V6, V7].iter().skip(version as usize) {
+    for step in [V1, V2, V3, V4, V5, V6, V7, V8].iter().skip(version as usize) {
         tx.execute_batch(step)?;
     }
     if version == 0 {

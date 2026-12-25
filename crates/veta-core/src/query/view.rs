@@ -109,6 +109,7 @@ impl View {
             [ItemType::Album] => vec![id::ARTIST, id::YEAR, id::GENRE],
             [ItemType::Audiobook] => vec![id::AUTHOR, id::NARRATOR, id::DURATION],
             [ItemType::Person] => vec![id::ROLE, id::WORKS, id::BORN],
+            [ItemType::Highlight] => vec![id::NOTE, id::BOOK, id::COLOR],
             [ItemType::Game] => vec![id::PLATFORM, id::PUBLISHER, id::REGION],
             [ItemType::Audio] => vec![id::ARTIST, id::DURATION, id::ADDED],
             [ItemType::Movie | ItemType::Video] => vec![id::YEAR, id::DURATION, id::RESOLUTION],
@@ -180,9 +181,10 @@ pub fn evaluate(view: &View, catalog: &Catalog, items: &[Item], search: &str) ->
     let mut order: Vec<usize> = (0..items.len())
         .filter(|&i| {
             let item = &items[i];
-            // What's in a series is only listed where it's asked for by type, and so are people.
+            // What's in a series is only listed where it's asked for by type, and so are people and
+            // highlights.
             (if view.types.is_empty() {
-                item.parent.is_none() && item.person.is_none()
+                item.parent.is_none() && item.person.is_none() && item.highlight.is_none()
             } else {
                 view.types.contains(&item.item_type)
             }) && view.filter.matches(catalog, item)

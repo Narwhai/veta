@@ -146,7 +146,7 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
                 joined("audiobook", &[id::TITLE, id::AUTHOR]).or_else(|| joined("audiobook", &[id::TITLE]))
             }
             ItemType::Game => return game::identity(file, name),
-            ItemType::Show | ItemType::Video | ItemType::Audio | ItemType::Person => None,
+            ItemType::Show | ItemType::Video | ItemType::Audio | ItemType::Person | ItemType::Highlight => None,
         };
     if item_type == ItemType::Album {
         // Every song names its album the same way, except for the few that don't. This finds those.

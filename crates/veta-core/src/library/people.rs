@@ -98,11 +98,11 @@ fn credit(item: &Item, part: &str, name: &str) -> Option<(u64, Option<String>)> 
 impl Library {
     /// Everyone the library names, in order.
     pub fn people(&self) -> &[Item] {
-        &self.items[self.things..]
+        &self.items[self.things..self.everyone]
     }
 
-    /// Everything there is with everyone after it. Where something is among the items is where it is
-    /// here.
+    /// Everything there is, then everyone, then every highlight. Where something is among the items
+    /// is where it is here.
     pub fn all(&self) -> &[Item] {
         &self.items
     }
@@ -116,17 +116,7 @@ impl Library {
     pub(super) fn gather_people(&mut self) -> Result<()> {
         self.items.truncate(self.things);
         self.named.clear();
-        let mut edits: HashMap<ItemId, Vec<(PropertyId, Vec<String>)>> = HashMap::new();
-        let sql = "SELECT e.item, e.property, e.stored FROM edits e JOIN items i ON i.id = e.item WHERE i.type = ? ORDER BY e.id";
-        let mut stmt = self.db.prepare(sql)?;
-        let mut rows = stmt.query([ItemType::Person.code()])?;
-        while let Some(row) = rows.next()? {
-            let id = ItemId::parse(&row.get::<_, String>(0)?).ok_or("Unreadable item id")?;
-            let stored = serde_json::from_str(&row.get::<_, String>(2)?)?;
-            edits.entry(id).or_default().push((PropertyId::new(row.get::<_, String>(1)?), stored));
-        }
-        drop(rows);
-        drop(stmt);
+        let mut edits = self.edits_on(ItemType::Person)?;
         let said = |id: ItemId, what: &str| -> Vec<String> {
             let own = edits.get(&id).into_iter().flatten().find(|(p, _)| p.as_str() == what);
             own.map(|(_, stored)| stored.clone()).unwrap_or_default()
@@ -199,6 +189,7 @@ impl Library {
         }
         found.sort_by(Item::library_order);
         self.items.extend(found);
+        self.everyone = self.items.len();
         Ok(())
     }
 
@@ -448,14 +439,13 @@ impl Library {
         Ok(out)
     }
 
-    /// Works people out again, and where everyone is.
+    /// Works people out again, and has the highlights after them.
     pub(super) fn show_people(&mut self) -> Result<()> {
         // They look things up by id as they're put together.
         self.items.truncate(self.things);
         self.place();
         self.gather_people()?;
-        self.place();
-        Ok(())
+        self.show_highlights()
     }
 }
 

@@ -14,6 +14,7 @@ use crate::app::films::{connect_for_show, connect_to};
 use crate::app::home::{Shelf, Strip};
 use crate::app::{App, Cell, Page, Tab, on_key, poll};
 use crate::prefs::Prefs;
+use crate::reader::Card;
 use crate::view::view;
 
 const HEIGHT: f32 = 780.0;
@@ -1316,7 +1317,7 @@ fn the_queue_comes_back_paused() {
     assert!(!w.has("player") && w.app().player.queue.is_none());
 }
 
-/// An EPUB of three chapters. The second has a note in the third.
+/// An EPUB of three chapters. The second has a note in the third, and a footnote there.
 fn write_epub(path: &std::path::Path, title: &str) {
     use std::io::Write;
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
@@ -1361,8 +1362,8 @@ fn write_epub(path: &std::path::Path, title: &str) {
             ),
         ),
         ("c1.xhtml", page(format!("<h1>One</h1>{}", paragraphs("sand")))),
-        ("c2.xhtml", page(format!(r#"<p><a href="c3.xhtml#note">SEE THE NOTE</a></p>{}"#, paragraphs("water")))),
-        ("c3.xhtml", page(format!(r#"{}<p id="note">The note about melange.</p>"#, paragraphs("wind")))),
+        ("c2.xhtml", page(format!(r#"<p><a href="c3.xhtml#note">SEE THE NOTE</a></p>{SPICE}{}"#, paragraphs("water")))),
+        ("c3.xhtml", page(format!(r#"{}<p id="note">The note about melange.</p>{FOOTNOTE}"#, paragraphs("wind")))),
     ];
     for (name, text) in files {
         zip.start_file(name, options).unwrap();
@@ -1370,6 +1371,9 @@ fn write_epub(path: &std::path::Path, title: &str) {
     }
     zip.finish().unwrap();
 }
+
+const SPICE: &str = r#"<p>The spice flows.<sup><a href="c3.xhtml#fn1" id="ref1">1</a></sup></p>"#;
+const FOOTNOTE: &str = r##"<p id="fn1"><a href="c2.xhtml#ref1">1</a>. It's <i>very</i> dear.</p>"##;
 
 fn window_with_a_book() -> Window {
     let mut w = Window::over(&["Alien (Ridley Scott, 1979).mkv"]);
@@ -1511,4 +1515,185 @@ fn pages_look_as_they_are_set_to() {
     w.rt.set_viewport((800.0, HEIGHT), 1.0);
     w.wait();
     assert!(w.has("sheet0") && !w.has("sheet1"));
+}
+
+/// Selects words of the book that's open.
+fn select(w: &mut Window, words: &str) {
+    w.rt.update(|s, _| s.with_book(|r| assert!(r.select_words(words), "{words} isn't in the book")));
+    w.settle();
+}
+
+fn highlight_of<'a>(w: &'a Window, words: &str) -> &'a Item {
+    let found = w.app().library.highlights().iter().find(|h| h.title() == words);
+    found.unwrap_or_else(|| panic!("{words} isn't highlighted"))
+}
+
+/// Presses a highlight on its page.
+fn press_highlight(w: &mut Window, id: veta_core::item::ItemId) {
+    // Where its card would be is where it is.
+    w.rt.update(|s, _| s.with_book(|r| r.set_card(Some(Card::Highlight(id)))));
+    w.settle();
+    let at = w.app().reading.open.as_ref().unwrap().card().expect("it isn't on this page").1;
+    w.rt.update(|s, _| _ = s.close_card());
+    w.settle();
+    let area = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reader-pages")).unwrap().rect;
+    let (x, y) = (area[0] + at.x, area[1] + at.foot - 6.0);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.settle();
+}
+
+#[test]
+fn words_are_highlighted_and_written_about() {
+    let mut w = window_with_a_book();
+    w.rt.update(|s, _| s.prefs.highlights = false);
+    let dune = w.item("Dune").id;
+    w.rt.update(|s, _| s.read(dune));
+    w.settle();
+    // Cut words are taken whole.
+    select(&mut w, "nd 3. sand and wor");
+    assert!(w.has("selected-text"));
+    w.click("highlight-in-green");
+    assert!(!w.has("selected-text") && !w.has("highlight-card"), "it only highlights");
+    let green = highlight_of(&w, "sand 3. sand and words");
+    let color = |i: &Item| i.value(id::COLOR).texts()[0].clone();
+    assert_eq!((color(green), green.value(id::CHAPTER_TITLE)), ("Green".into(), &Value::Text("Chapter One".into())));
+    let green = green.id;
+
+    // With a key it's the last color, and a note opens right there.
+    select(&mut w, "sand 5.");
+    w.key(Key::Text("n".into()));
+    assert!(w.has("highlight-card"));
+    w.type_text("Why sand?");
+    w.key(Key::Escape);
+    let noted = highlight_of(&w, "sand 5.");
+    assert_eq!((color(noted), noted.value(id::NOTE)), ("Green".into(), &Value::Text("Why sand?".into())));
+    let noted = noted.id;
+    assert!(w.has(&format!("note-on-{noted}")) && !w.has(&format!("note-on-{green}")));
+    w.key(Key::Escape);
+    assert!(!w.has("highlight-card") && w.app().page == Page::Reading(dune));
+
+    // Those were on a right-hand page, where what's selected stays so too.
+    assert!(w.has("sheet1"));
+
+    // The same words again only change color.
+    select(&mut w, "sand 5.");
+    w.click("highlight-in-pink");
+    assert_eq!((w.app().library.highlights().len(), color(highlight_of(&w, "sand 5."))), (2, "Pink".into()));
+
+    // A press shows its card, and another puts it away. What's typed on it is kept by turning the page.
+    press_highlight(&mut w, green);
+    assert!(w.has("highlight-card"));
+    w.click("mark-blue");
+    assert_eq!(color(highlight_of(&w, "sand 3. sand and words")), "Blue");
+    w.click("mark-note");
+    w.type_text("Dry.");
+    w.rt.update(|s, _| s.turn_page(true));
+    w.settle();
+    assert!(!w.has("highlight-card"));
+    assert_eq!(w.app().library.item(green).unwrap().value(id::NOTE), &Value::Text("Dry.".into()));
+    w.key(Key::Left);
+    press_highlight(&mut w, green);
+    w.click("mark-remove");
+    assert_eq!(w.app().library.highlights().len(), 1);
+    w.click("notice-undo");
+    assert_eq!(w.app().library.item(green).unwrap().value(id::NOTE), &Value::Text("Dry.".into()));
+
+    // They're listed beside the pages, and in a view that's made with the first.
+    w.key(Key::Text("h".into()));
+    assert!(w.has("reader-marks") && w.has(&format!("listed-{green}")));
+    w.key(Key::Escape);
+    w.key(Key::Escape);
+    let views: Vec<&str> = w.app().views.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(views.iter().filter(|v| **v == "Highlights").count(), 1);
+    let at = views.len() - 1;
+    w.rt.update(|s, tx| s.show_view(at, tx));
+    w.settle();
+    assert!(w.has(&format!("card-{green}")));
+    w.click(&format!("card-{green}"));
+    assert!(w.app().page == Page::Item(green) && w.has("highlight-read"));
+    w.click("color-purple");
+    assert_eq!(color(w.app().library.item(green).unwrap()), "Purple");
+    w.rt.update(|s, _| s.edit_view(|v| v.layout = veta_core::query::Layout::Table));
+    w.key(Key::Escape);
+    assert!(w.has(&format!("row-{green}")));
+}
+
+#[test]
+fn looking_at_a_highlight_keeps_the_place_in_the_book() {
+    let mut w = window_with_a_book();
+    let dune = w.item("Dune").id;
+    w.rt.update(|s, _| s.read(dune));
+    w.settle();
+    select(&mut w, "The note about melange.");
+    w.key(Key::Text("h".into()));
+    let late = highlight_of(&w, "The note about melange.").id;
+    w.key_with(Mods::CMD, Key::Home);
+    for _ in 0..4 {
+        w.key(Key::Right);
+    }
+    let left = w.item("Dune").place.expect("four pages were read").at;
+    w.key(Key::Escape);
+
+    // From the book's page to the words, and away again.
+    w.open_item("Dune");
+    w.click(&format!("highlight-{late}"));
+    let part = |w: &Window| w.app().reading.open.as_ref().expect("no book is open").progress();
+    assert!(part(&w) > 0.6 && w.has("reader-return"), "{}", part(&w));
+    w.key(Key::Left);
+    w.key(Key::Escape);
+    assert_eq!(w.item("Dune").place.map(|p| p.at), Some(left), "that was only a look");
+    assert_ne!(w.item("Dune").value(id::STATUS), &Value::Text("Finished".into()));
+
+    // The file changed, as when its cover is replaced. The words are still found.
+    write_epub(&w.dir.join("Dune.epub"), "Dune, again");
+    w.rt.update(|s, _| {
+        let found = veta_core::scan::scan(&s.library.known().unwrap(), |_, _, _| true).unwrap();
+        s.library.apply(found).unwrap();
+        s.library_changed();
+    });
+    w.settle();
+    w.rt.update(|s, _| s.open(late));
+    w.settle();
+    assert_eq!(w.app().page, Page::Reading(dune));
+    assert!(w.app().reading.open.as_ref().unwrap().has_highlight(late));
+    assert!(part(&w) > 0.6);
+}
+
+#[test]
+fn a_footnote_is_shown_where_it_is_referred_to() {
+    let mut w = window_with_a_book();
+    let dune = w.item("Dune").id;
+    w.rt.update(|s, _| s.read(dune));
+    w.settle();
+    w.key(Key::Text("t".into()));
+    w.click("heading1");
+    let chapter = |w: &Window| w.app().reading.open.as_ref().and_then(|r| r.heading);
+    assert_eq!(chapter(&w), Some(1));
+    // Its number is right after these words.
+    select(&mut w, "flows.");
+    let end = w.app().reading.open.as_ref().unwrap().selection.unwrap();
+    let area = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reader-pages")).unwrap().rect;
+    w.key(Key::Escape);
+    let y = end.top + 9.0;
+    let mut found = None;
+    w.rt.update(|s, _| {
+        s.with_book(|r| found = (0..60).map(|n| end.x + n as f32).find(|x| r.link_at([*x, y]).is_some()));
+    });
+    let (x, y) = (area[0] + found.expect("no link after the words") + 2.0, area[1] + y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.settle();
+    assert!(w.has("footnote") && chapter(&w) == Some(1), "nobody has to leave the page");
+    let card = w.app().reading.open.as_ref().unwrap().card().map(|(card, _)| card.clone());
+    let Some(Card::Note(note)) = card else { panic!("{card:?}") };
+    let text: String = note.paragraphs.iter().flatten().map(|run| run.text.as_str()).collect();
+    assert_eq!((note.label.as_str(), text.as_str()), ("1", "It's very dear."));
+    w.key(Key::Escape);
+    assert!(!w.has("footnote") && w.app().page == Page::Reading(dune));
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.settle();
+    w.click("footnote-go");
+    assert!(!w.has("footnote") && chapter(&w) == Some(2) && w.has("reader-return"));
 }

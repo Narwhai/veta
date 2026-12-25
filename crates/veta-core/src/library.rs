@@ -8,6 +8,7 @@ mod artwork;
 mod backup;
 mod change;
 mod films;
+mod highlights;
 mod people;
 mod schema;
 mod series;
@@ -32,6 +33,7 @@ use crate::value::{Kind, Value, text_key};
 pub use apply::Report;
 pub use artwork::Artwork;
 pub use change::{Before, Change, KindPlan};
+pub use highlights::{COLORS, Marked};
 pub use people::PARTS;
 pub use series::has_status;
 
@@ -79,8 +81,10 @@ pub struct Library {
     catalog: Catalog,
     roots: Vec<Root>,
     items: Vec<Item>,
-    /// How many of them are things. Everyone comes after.
+    /// How many of them are things. Everyone comes after, and then the highlights.
     things: usize,
+    /// How many are things or people.
+    everyone: usize,
     /// Where each is among them.
     index: HashMap<ItemId, usize>,
     /// Who a name on something is, by its key.
@@ -121,6 +125,7 @@ impl Library {
             roots: Vec::new(),
             items: Vec::new(),
             things: 0,
+            everyone: 0,
             index: HashMap::new(),
             named: HashMap::new(),
             views: Vec::new(),
@@ -223,13 +228,17 @@ impl Library {
         if self.item(id).is_some_and(|i| i.person.is_some()) {
             return self.show_people();
         }
+        if self.item(id).is_some_and(|i| i.highlight.is_some()) {
+            return self.show_highlights();
+        }
         // A series and what's in it depend on each other.
         if self.item(id).is_none_or(|i| i.parent.is_some() || i.is_series()) {
             return self.reload();
         }
         let before = self.item(id).map(people::names);
         let fresh = self.read_items(Some(id))?;
-        let everyone = self.items.split_off(self.things);
+        let mut everyone = self.items.split_off(self.things);
+        everyone.truncate(self.everyone - self.things);
         self.items.retain(|i| i.id != id);
         self.items.extend(fresh);
         self.items.sort_by(Item::library_order);
@@ -238,8 +247,8 @@ impl Library {
             return self.show_people();
         }
         self.items.extend(everyone);
-        self.place();
-        Ok(())
+        self.everyone = self.items.len();
+        self.show_highlights()
     }
 
     fn read_items(&self, only: Option<ItemId>) -> Result<Vec<Item>> {
@@ -543,7 +552,7 @@ impl Library {
         let alike = types.0 == types.1
             || matches!(types, (Book, Document) | (Document, Book) | (Movie, Video) | (Video, Movie));
         // An episode or a volume is only told from the others by its place in its series.
-        one.id != other.id && alike && one.item_type.series().is_none()
+        one.id != other.id && alike && one.item_type.series().is_none() && one.highlight.is_none()
     }
 
     /// The items that look like another copy of this one: matched with the same thing, or with the

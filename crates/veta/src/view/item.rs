@@ -11,6 +11,9 @@ const STILL_W: f32 = 340.0;
 const SQUARE_W: f32 = 270.0;
 
 pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -> El {
+    if item.highlight.is_some() {
+        return highlights::page(s, item, p, kit, layer);
+    }
     let id = item.id;
     let image = large_picture(s, item);
     let (is_read, is_heard) = (item.item_type.is_read(), item.item_type.is_heard());
@@ -169,7 +172,8 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
         }
         false => {
             let files = if item.item_type.has_tracks() { tracks::section(s, item, p) } else { files_section(item, p) };
-            (about.child(divider(p)).child(details), vec![files])
+            let marked = highlights::section(s, item, p);
+            (about.child(divider(p)).child(details), marked.into_iter().chain([files]).collect())
         }
     };
     let body = col()

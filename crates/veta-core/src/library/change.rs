@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
+use super::highlights::{self, Row};
 use super::{Library, Result, code, write_edit, write_view};
 use crate::item::{Item, ItemId};
 use crate::property::{Origin, Property, PropertyId, id};
@@ -33,6 +34,8 @@ pub struct Before {
     edits: Vec<(String, PropertyId, Option<String>)>,
     views: Vec<View>,
     kind: Option<(PropertyId, Kind)>,
+    /// Highlights as they were, or none for ones that weren't there.
+    pub(super) highlights: Vec<(ItemId, Option<Row>)>,
 }
 
 /// What another kind would make of a property's values, before it's changed.
@@ -81,6 +84,7 @@ impl Library {
         let mut stored: Vec<String> = Vec::new();
         for value in values {
             let value = property.kind.normalize(value)?;
+            let value = if property.id.as_str() == id::COLOR { highlights::color(&value)? } else { value };
             let value = self.spelling(property, &value).unwrap_or(value);
             if !stored.iter().any(|s| text_key(s) == text_key(&value)) {
                 stored.push(value);
@@ -95,7 +99,7 @@ impl Library {
         let one = |v: &str| self.stored(property, &[v.to_owned()]).map(|mut v| v.remove(0));
         // What each item's edit becomes: nothing when it's dropped.
         let mut changes: Vec<(ItemId, Option<Vec<String>>)> = Vec::new();
-        let found = items.iter().filter_map(|id| self.item(*id));
+        let found = items.iter().filter_map(|id| self.item(*id)).filter(|i| !highlights::is_the_books(i, &property.id));
         match change {
             Change::Set(values) => {
                 let stored = self.stored(property, values)?;
@@ -190,6 +194,9 @@ impl Library {
     /// Takes a change back. What was changed after it on the same items goes with it.
     pub fn undo(&mut self, before: &Before) -> Result<()> {
         let tx = self.begin()?;
+        for (item, row) in &before.highlights {
+            highlights::put_back(&tx, *item, row.as_ref())?;
+        }
         for (item, property, stored) in &before.edits {
             match stored {
                 Some(stored) => tx.execute(
@@ -212,6 +219,9 @@ impl Library {
         for view in &before.views {
             self.views.iter_mut().filter(|v| v.id == view.id).for_each(|v| *v = view.clone());
         }
+        if !before.highlights.is_empty() {
+            return self.show_highlights();
+        }
         let items: Vec<ItemId> = before.edits.iter().filter_map(|(item, _, _)| ItemId::parse(item)).collect();
         match before.edits.first() {
             Some((_, property, _)) if before.kind.is_none() => self.after(property, &items),
@@ -223,7 +233,7 @@ impl Library {
     /// new name is already in use, the two become one.
     pub fn rename_value(&mut self, property: &PropertyId, from: &str, to: &str) -> Result<Before> {
         let property = self.catalog.get(property).ok_or("Unknown property")?.clone();
-        if !matches!(property.kind, Kind::Text | Kind::List) || property.origin == Origin::Computed {
+        if !property.has_names() {
             return Err(format!("{}'s values can't be renamed.", property.name).into());
         }
         let to = property.kind.normalize(to)?;
@@ -335,9 +345,10 @@ impl Library {
     }
 }
 
-/// Whether an item has a value of its own. What series a part is in is its series' title.
+/// Whether an item has a value of its own. What series a part is in is its series' title, and who wrote
+/// what's highlighted is its book's to say.
 fn is_said(item: &Item, property: &PropertyId) -> bool {
-    property.as_str() != id::SERIES || item.parent.is_none()
+    (property.as_str() != id::SERIES || item.parent.is_none()) && !highlights::is_the_books(item, property)
 }
 
 /// What empties a property of an item: hiding what its files say, or only dropping what was typed.
