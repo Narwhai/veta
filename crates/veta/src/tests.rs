@@ -1035,6 +1035,19 @@ fn people_have_pages_and_names_lead_to_them() {
 }
 
 #[test]
+fn people_are_listed_in_a_table_too() {
+    let mut w = Window::over(&["Alien (Ridley Scott, 1979).mkv"]);
+    w.rt.update(|s, _| {
+        let view = veta_core::query::View::new("People", [ItemType::Person]);
+        s.views[s.active] = veta_core::query::View { layout: veta_core::query::Layout::Table, ..view };
+        s.refresh();
+    });
+    w.settle();
+    let scott = w.app().library.people()[0].id;
+    assert!(w.has(&format!("row-{scott}")));
+}
+
+#[test]
 fn a_view_of_everyone_is_made_once() {
     let mut library = Library::in_memory().unwrap();
     let dir = std::env::temp_dir().join(format!("veta-people-{}", std::process::id()));

@@ -156,7 +156,7 @@ pub fn row_key(s: &App, row: Row) -> String {
     match row {
         Row::Header(n) => format!("group{n}"),
         Row::Grid { start, section } => format!("cards{start}{}", within(section)),
-        Row::Item { index, section } => format!("row-{}{}", s.library.items()[index].id, within(section)),
+        Row::Item { index, section } => format!("row-{}{}", s.library.all()[index].id, within(section)),
     }
 }
 
