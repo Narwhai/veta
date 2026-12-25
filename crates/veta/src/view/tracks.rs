@@ -5,6 +5,8 @@ use veta_core::item::File;
 use veta_core::value::text_key;
 
 use super::*;
+use crate::app::Menu;
+use crate::player::audio::can_play;
 
 /// How many things are on it, as people would say it: "12 songs".
 pub fn count(item: &Item) -> String {
@@ -44,7 +46,9 @@ pub fn section(s: &App, item: &Item, p: &Palette) -> El {
 }
 
 fn line(s: &App, item: &Item, n: usize, file: &File, whole: &[String], p: &Palette) -> El {
-    let (item_id, path) = (item.id, file.path.clone());
+    let (item_id, file_id, path) = (item.id, file.id, file.path.clone());
+    let is_current = s.player.current() == Some(file_id);
+    let plays = can_play(&file.path);
     let track = file.track.clone().unwrap_or_default();
     let gone = file.missing_since.is_some();
     let number = track.number.map(|n| n.to_string()).unwrap_or_default();
@@ -54,6 +58,11 @@ fn line(s: &App, item: &Item, n: usize, file: &File, whole: &[String], p: &Palet
     });
     let length = file.seconds.map(|s| Kind::Duration.display(&Value::Number(s))).unwrap_or_default();
     let open = s.library.is_available(item) && !gone;
+    let ink = match () {
+        _ if gone => p.tx3,
+        _ if is_current => p.accent,
+        _ => p.tx,
+    };
     let row = row()
         .key(format!("track{n}"))
         .w_full()
@@ -63,8 +72,11 @@ fn line(s: &App, item: &Item, n: usize, file: &File, whole: &[String], p: &Palet
         .center_y()
         .radius(4.0)
         .fill(p.ui.alpha(if n.is_multiple_of(2) { 0.14 } else { 0.0 }))
-        .child(text(number).font(NUM).color(p.tx3).w(24.0))
-        .child(text(track.title.clone()).font(BODY).color(if gone { p.tx3 } else { p.tx }).truncate().shrink())
+        .child(el().w(24.0).child(match is_current {
+            true => icon(if s.player.playing { &icons::BARS } else { &icons::PAUSE }, 13.0).color(p.accent),
+            false => text(number).font(NUM).color(p.tx3),
+        }))
+        .child(text(track.title.clone()).font(BODY).color(ink).truncate().shrink())
         .children(by.map(|by| text(by).font(SMALL).color(p.tx3).truncate().shrink()))
         .child(el().grow(1.0))
         .children(gone.then(|| text("Not found").font(SMALL).color(p.red)))
@@ -75,8 +87,13 @@ fn line(s: &App, item: &Item, n: usize, file: &File, whole: &[String], p: &Palet
             .cursor(Cursor::Pointer)
             .role("button")
             .focusable(true)
-            .label(format!("Open {}", track.title))
-            .on_press(move |s: &mut App| s.open_file(item_id, &path)),
+            .label(format!("{} {}", if plays { "Play" } else { "Open" }, track.title))
+            .on_press(move |s: &mut App| match () {
+                _ if is_current => s.toggle_playing(),
+                _ if plays => s.play(item_id, Some(file_id)),
+                _ => s.open_file(item_id, &path),
+            })
+            .on_secondary_press(move |s: &mut App, at, _| s.menu = Some((Menu::Song(item_id, file_id), at))),
         false => row,
     }
 }

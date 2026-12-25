@@ -13,7 +13,8 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
   and decides which one an item is.
 - `crates/veta`: the app, built with Rune. `app` is its state and everything that changes it, `view`
   draws it, `art` loads covers, posters and stills. `app/home.rs` works out what Home shows,
-  `graph/` is the Graph tab's model and layout,
+  `graph/` is the Graph tab's model and layout, `player/` the sound and the queue, which
+  `app/playing.rs` drives,
   `app/picking.rs` is about changing several things at once, and `app/managing.rs` about a property's
   own page. The
   look and many controls come from Peri (`~/Repos/peri`).

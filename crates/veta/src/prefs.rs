@@ -24,6 +24,10 @@ pub struct Prefs {
     asked: [Option<bool>; 3],
     /// Which title films go by.
     pub titles: Titles,
+    /// How loud, from 0 to 1.
+    pub volume: f32,
+    /// Whether the queue shows beside the page and not over it.
+    pub is_queue_pinned: bool,
     /// Where the graph looks, and what it shows.
     pub graph: Saved,
     /// Whether a view of everyone was made once.
@@ -54,6 +58,8 @@ impl Prefs {
         let tab = text("tab").and_then(|id| Tab::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let asked = Service::ALL.map(|s| text(service_key(s)).map(|on| on == "on"));
         let people = text("people").is_some();
+        let volume = text("volume").and_then(|v| v.parse().ok()).filter(|v| (0.0..=1.0).contains(v));
+        let is_queue_pinned = text("queue").is_some_and(|q| q == "pinned");
         let graph = text("graph").map(|line| Saved::read(&line)).unwrap_or_default();
         let tmdb_key = text("tmdb_key").unwrap_or_default();
         let titles = text("titles").and_then(|id| Titles::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
@@ -64,6 +70,8 @@ impl Prefs {
             appearance: appearance.unwrap_or_default(),
             view,
             asked,
+            volume: volume.unwrap_or(0.8),
+            is_queue_pinned,
             graph,
             people,
             tmdb_key,
@@ -92,6 +100,8 @@ impl Prefs {
         entries.push(("titles", self.titles.id().to_owned()));
         entries.extend(self.people.then(|| ("people", "welcomed".to_owned())));
         entries.push(("graph", self.graph.line()));
+        entries.push(("volume", self.volume.to_string()));
+        entries.push(("queue", if self.is_queue_pinned { "pinned" } else { "floating" }.to_owned()));
         entries.push(("tmdb_key", self.tmdb_key.clone()));
         for (key, value) in entries {
             if let Err(e) = self.store.set(key, &Json::String(value)) {

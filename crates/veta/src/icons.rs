@@ -134,3 +134,80 @@ pub static GRIP: Icon = Icon {
     view: 24.0,
     body: r#"<circle cx="9" cy="5.5" r="1.7" fill="currentColor"/><circle cx="9" cy="12" r="1.7" fill="currentColor"/><circle cx="9" cy="18.5" r="1.7" fill="currentColor"/><circle cx="15" cy="5.5" r="1.7" fill="currentColor"/><circle cx="15" cy="12" r="1.7" fill="currentColor"/><circle cx="15" cy="18.5" r="1.7" fill="currentColor"/>"#,
 };
+
+// The player's.
+pub static PLAY: Icon = Icon {
+    name: "v-play",
+    view: 24.0,
+    body: r#"<path d="M7.5 4.8 L19 12 L7.5 19.2 Z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+};
+pub static PAUSE: Icon = Icon {
+    name: "v-pause",
+    view: 24.0,
+    body: r#"<rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor"/>"#,
+};
+pub static PREVIOUS: Icon = Icon {
+    name: "v-prev",
+    view: 24.0,
+    body: r#"<rect x="5" y="5.5" width="2.4" height="13" rx="1" fill="currentColor"/><path d="M19 6 L9.5 12 L19 18 Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>"#,
+};
+pub static NEXT: Icon = Icon {
+    name: "v-next",
+    view: 24.0,
+    body: r#"<rect x="16.6" y="5.5" width="2.4" height="13" rx="1" fill="currentColor"/><path d="M5 6 L14.5 12 L5 18 Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>"#,
+};
+line_icon!(
+    REPEAT,
+    "v-repeat",
+    "M4 11 V9.5 C4 7.6 5.6 6 7.5 6 H19",
+    "M16 3 L19 6 L16 9",
+    "M20 13 V14.5 C20 16.4 18.4 18 16.5 18 H5",
+    "M8 21 L5 18 L8 15"
+);
+pub static REPEAT_ONE: Icon = Icon {
+    name: "v-repeat-one",
+    view: 24.0,
+    body: concat!(
+        r#"<path d="M4 11 V9.5 C4 7.6 5.6 6 7.5 6 H19" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        r#"<path d="M16 3 L19 6 L16 9" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        r#"<path d="M20 13 V14.5 C20 16.4 18.4 18 16.5 18 H5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        r#"<path d="M8 21 L5 18 L8 15" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        r#"<circle cx="12" cy="12" r="2" fill="currentColor"/>"#
+    ),
+};
+pub static VOLUME: Icon = Icon {
+    name: "v-volume",
+    view: 24.0,
+    body: concat!(
+        r#"<path d="M4 9.2 H7.4 L11.8 5.5 V18.5 L7.4 14.8 H4 Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+        r#"<path d="M15.2 9.2 C16.6 10.8 16.6 13.2 15.2 14.8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>"#,
+        r#"<path d="M17.8 6.6 C20.6 9.6 20.6 14.4 17.8 17.4" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>"#
+    ),
+};
+pub static MUTED: Icon = Icon {
+    name: "v-muted",
+    view: 24.0,
+    body: concat!(
+        r#"<path d="M4 9.2 H7.4 L11.8 5.5 V18.5 L7.4 14.8 H4 Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+        r#"<path d="M15.5 9.5 L20.5 14.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>"#,
+        r#"<path d="M20.5 9.5 L15.5 14.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/>"#
+    ),
+};
+pub static BARS: Icon = Icon {
+    name: "v-bars",
+    view: 24.0,
+    body: r#"<rect x="4" y="9" width="3.6" height="11" rx="1" fill="currentColor"/><rect x="10.2" y="4" width="3.6" height="16" rx="1" fill="currentColor"/><rect x="16.4" y="12" width="3.6" height="8" rx="1" fill="currentColor"/>"#,
+};
+line_icon!(QUEUE, "v-queue", "M4 6 H14", "M4 11 H14", "M4 16 H10", "M16 13 L20 15.5 L16 18 Z");
+line_icon!(PIN, "v-pin", "M9 4 H15 L14.2 9.5 L17 13 H7 L9.8 9.5 Z", "M12 13 V20");
+/// A turn back and one on, around how many seconds they go.
+pub static ROUND_BACK: Icon = Icon {
+    name: "v-round-back",
+    view: 24.0,
+    body: r#"<path d="M5.2 8.2 A8 8 0 1 1 4 12.5" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round"/><path d="M4.6 4.4 L5.2 8.4 L9.2 7.8" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static ROUND_ON: Icon = Icon {
+    name: "v-round-on",
+    view: 24.0,
+    body: r#"<path d="M18.8 8.2 A8 8 0 1 0 20 12.5" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round"/><path d="M19.4 4.4 L18.8 8.4 L14.8 7.8" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};

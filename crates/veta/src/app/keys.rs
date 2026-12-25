@@ -3,6 +3,7 @@
 use rune::{Key, KeyEvent, Tx};
 use veta_core::item::ItemId;
 
+use super::playing::STEP;
 use super::{App, Page, Row, Tab};
 
 /// `AppSpec::on_key`: keys nothing focused took.
@@ -18,6 +19,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         match s.page {
+            _ if s.shows_queue() && !s.prefs.is_queue_pinned => s.toggle_queue(),
             _ if s.editor.is_some() => s.editor = None,
             Page::Property(_) if s.manager.renaming.is_some() || s.manager.kind.is_some() => {
                 (s.manager.renaming, s.manager.kind) = (None, None);
@@ -58,14 +60,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.pick_all();
         return true;
     }
+    if s.page == Page::View && ev.is_command(' ') {
+        s.selected.into_iter().for_each(|id| s.toggle_pick(id));
+        return true;
+    }
+    if s.player.queue.is_some() && !m.alt && player_key(s, ev) {
+        return true;
+    }
     if s.page != Page::View || m.alt || m.cmd || m.ctrl {
         return false;
     }
     match ev.key {
-        Key::Text(ref t) if t == " " => match s.selected {
-            Some(id) => s.toggle_pick(id),
-            None => return false,
-        },
         Key::Left => s.move_selection(-1, 0, tx),
         Key::Right => s.move_selection(1, 0, tx),
         Key::Up => s.move_selection(0, -1, tx),
@@ -73,6 +78,27 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter => match s.selected {
             Some(id) => s.show_item(id),
             None => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// The player's keys, while there's something in it.
+fn player_key(s: &mut App, ev: &KeyEvent) -> bool {
+    let is_command = ev.mods.cmd || ev.mods.ctrl;
+    match &ev.key {
+        Key::Right if is_command => s.play_next(),
+        Key::Left if is_command => s.play_previous(),
+        Key::Right if ev.mods.shift => s.seek_by(STEP),
+        Key::Left if ev.mods.shift => s.seek_by(-STEP),
+        Key::Text(key) if !is_command => match key.as_str() {
+            " " => s.toggle_playing(),
+            "m" => s.toggle_mute(),
+            "q" => s.toggle_queue(),
+            "s" if !s.is_reading_aloud() => s.toggle_shuffle(),
+            "r" if !s.is_reading_aloud() => s.cycle_repeat(),
+            _ => return false,
         },
         _ => return false,
     }

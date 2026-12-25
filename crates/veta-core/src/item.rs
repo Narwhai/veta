@@ -38,8 +38,17 @@ impl std::fmt::Display for ItemId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct FileId(pub(crate) i64);
+
+/// How far someone got in something that's heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub file: FileId,
+    /// Seconds into that file.
+    pub at: f64,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct File {
@@ -56,6 +65,9 @@ pub struct File {
     /// that can't be reached isn't missing.
     pub missing_since: Option<i64>,
 }
+
+/// A sound this long, in seconds, is something to come back to.
+const LONG: f64 = 20.0 * 60.0;
 
 /// Someone things in the library name.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -120,6 +132,8 @@ pub struct Item {
     pub added: i64,
     /// When it was last opened from here, in seconds since the Unix epoch.
     pub opened: Option<i64>,
+    /// Where someone left it, if it isn't at the start.
+    pub place: Option<Place>,
     pub files: Vec<File>,
     /// The series it's in.
     pub parent: Option<ItemId>,
@@ -147,6 +161,7 @@ pub(crate) struct Parts {
     pub item_type: ItemType,
     pub added: i64,
     pub opened: Option<i64>,
+    pub place: Option<Place>,
     /// Each file with its own metadata and what its name says.
     pub files: Vec<(File, Metadata, Metadata)>,
     pub edits: Vec<(PropertyId, Vec<String>)>,
@@ -168,6 +183,7 @@ impl Parts {
             item_type,
             added,
             opened: None,
+            place: None,
             files: Vec::new(),
             edits: Vec::new(),
             matched: Match::Unknown,
@@ -292,6 +308,7 @@ impl Item {
             item_type: parts.item_type,
             added: parts.added,
             opened: parts.opened,
+            place: parts.place,
             files,
             matched: parts.matched,
             person: None,
@@ -375,6 +392,26 @@ impl Item {
         if self.item_type.has_tracks() { tracks(&self.files).collect() } else { Vec::new() }
     }
 
+    /// What's played one after another: its songs or parts, or its only file.
+    pub fn played(&self) -> Vec<&File> {
+        played(self.item_type, &self.files).collect()
+    }
+
+    /// Whether someone goes on where they left it, as in a book, and not from the start.
+    pub fn keeps_place(&self) -> bool {
+        match self.item_type {
+            ItemType::Audiobook => true,
+            // A talk or a mix, but not a song.
+            ItemType::Audio => self.main_file().and_then(|f| f.seconds).is_some_and(|s| s >= LONG),
+            _ => false,
+        }
+    }
+
+    /// How many seconds of all of it are behind a place, and how many there are.
+    pub fn heard(&self, place: Place) -> Option<(f64, f64)> {
+        heard(played(self.item_type, &self.files), place)
+    }
+
     /// The file to open and to take artwork from: the first that was there at the last scan.
     pub fn main_file(&self) -> Option<&File> {
         self.files.iter().find(|f| f.missing_since.is_none()).or(self.files.first())
@@ -428,6 +465,22 @@ pub(crate) fn tracks(files: &[File]) -> impl Iterator<Item = &File> {
     files.iter().filter(move |f| key(f).is_none_or(|k| seen.insert(k)))
 }
 
+fn played(item_type: ItemType, files: &[File]) -> Box<dyn Iterator<Item = &File> + '_> {
+    if item_type.has_tracks() { Box::new(tracks(files)) } else { Box::new(files.iter().take(1)) }
+}
+
+/// Nothing when it isn't one of those files, or nobody knows how long one is.
+fn heard<'a>(played: impl Iterator<Item = &'a File>, place: Place) -> Option<(f64, f64)> {
+    let (mut behind, mut all) = (None, 0.0);
+    for file in played {
+        if file.id == place.file {
+            behind = Some(all + place.at);
+        }
+        all += file.seconds?;
+    }
+    Some((behind?.min(all), all))
+}
+
 fn computed(files: &[File], parts: &Parts) -> Metadata {
     let mut out = Metadata::new();
     let mut set = |id: &str, stored: Vec<String>| {
@@ -457,6 +510,9 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
         let seconds: f64 = tracks(files).filter_map(|f| f.seconds).sum();
         set(id::DURATION, (seconds > 0.0).then(|| seconds.to_string()).into_iter().collect());
     }
+    let heard = parts.place.and_then(|place| heard(played(parts.item_type, files), place));
+    let percent = heard.filter(|(_, all)| *all > 0.0).map(|(behind, all)| (100.0 * behind / all).floor());
+    set(id::PROGRESS, percent.map(|p| p.to_string()).into_iter().collect());
     if Work::of(parts.item_type).is_some() {
         set(id::MATCH, vec![parts.matched.label().into()]);
     }

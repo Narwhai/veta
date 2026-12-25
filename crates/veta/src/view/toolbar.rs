@@ -7,11 +7,12 @@ use veta_core::query::{Direction, GroupBy, Layout, Sort};
 
 use super::sidebar::{VIEW_GAP, VIEW_ROW};
 use super::*;
+use crate::app::playing::QUEUE_ROW;
 use crate::app::{Panel, Reorder, Reorderable};
 use crate::prefs::CARD_SIZES;
 
 const PAD: f32 = 20.0;
-const GRIP_W: f32 = 18.0;
+pub const GRIP_W: f32 = 18.0;
 const SORT_ROW: f32 = 32.0;
 const COLUMN_ROW: f32 = 30.0;
 /// Below this width the buttons show only their icons.
@@ -483,13 +484,15 @@ fn pitch(list: Reorderable) -> f32 {
         Reorderable::Views => VIEW_ROW + VIEW_GAP,
         Reorderable::Sorts => SORT_ROW + 4.0,
         Reorderable::Columns => COLUMN_ROW + 2.0,
+        Reorderable::Queue => QUEUE_ROW,
     }
 }
 
 /// The row a drag from `from` lands on.
 fn landing(s: &App, o: Reorder) -> usize {
     let to = o.from as f32 + (o.dy / pitch(o.list)).round();
-    to.clamp(0.0, s.reorder_len(o.list).saturating_sub(1) as f32) as usize
+    let range = s.reorder_range(o.list);
+    (to.max(0.0) as usize).clamp(range.start, range.end.saturating_sub(1).max(range.start))
 }
 
 pub fn dragged(s: &App, list: Reorderable, n: usize) -> bool {
@@ -530,16 +533,16 @@ pub fn grip(e: El, list: Reorderable, n: usize) -> El {
         .on_key(move |s: &mut App, ev: &KeyEvent, _: &mut Tx| {
             let to = match ev.key {
                 rune::Key::Up if ev.mods.alt => n.checked_sub(1),
-                rune::Key::Down if ev.mods.alt => Some(n + 1).filter(|to| *to < s.reorder_len(list)),
+                rune::Key::Down if ev.mods.alt => Some(n + 1),
                 _ => None,
             };
-            let Some(to) = to else { return false };
+            let Some(to) = to.filter(|to| s.reorder_range(list).contains(to)) else { return false };
             s.move_row(list, n, to);
             true
         })
 }
 
-fn handle(key: String, list: Reorderable, n: usize, p: &Palette) -> El {
+pub fn handle(key: String, list: Reorderable, n: usize, p: &Palette) -> El {
     let handle = el()
         .key(key)
         .size(GRIP_W, 24.0)

@@ -406,7 +406,7 @@ fn a_library_from_the_first_version_is_copied_then_upgraded() {
     let names = |l: &Library| l.views().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&library), ["One", "Two"]);
     let copies: Vec<PathBuf> = fs::read_dir(place.path("data/backups")).unwrap().map(|e| e.unwrap().path()).collect();
-    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-5")).expect("a copy");
+    let before = copies.iter().find(|p| p.to_string_lossy().contains("before-version-6")).expect("a copy");
     let version: i64 = Connection::open(before).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 1);
 
@@ -571,6 +571,51 @@ fn openings_are_kept_and_can_be_forgotten() {
 }
 
 /// A CBZ of blank pages.
+#[test]
+fn a_book_is_heard_from_where_it_was_left() {
+    let place = Place::new();
+    let folder = place.path("books/Audiobooks/Frank Herbert - Dune");
+    fs::create_dir_all(&folder).unwrap();
+    for (n, seconds) in [(1, 60), (2, 40), (3, 100)] {
+        // Silence, at a byte a sample and 100 samples a second.
+        let count: u32 = seconds * 100;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + count).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x64\0\0\0\x64\0\0\0\x01\0\x08\0data");
+        wav.extend(count.to_le_bytes());
+        wav.resize(wav.len() + count as usize, 128 + n as u8);
+        fs::write(folder.join(format!("0{n} - Part {n}.wav")), wav).unwrap();
+    }
+    let mut library = place.library();
+    let book = |l: &Library| l.items()[0].clone();
+    assert_eq!((library.items().len(), book(&library).item_type), (1, ItemType::Audiobook));
+    let parts: Vec<_> = book(&library).played().iter().map(|f| (f.id, f.seconds)).collect();
+    assert_eq!(parts.iter().map(|(_, s)| *s).collect::<Vec<_>>(), [Some(60.0), Some(40.0), Some(100.0)]);
+    assert!(book(&library).keeps_place() && book(&library).place.is_none());
+
+    library.set_place(crate::item::Place { file: parts[2].0, at: 50.0 }).unwrap();
+    library.set_place(crate::item::Place { file: parts[1].0, at: 10.5 }).unwrap();
+    let mut library = {
+        drop(library);
+        place.open()
+    };
+    let left = book(&library).place.unwrap();
+    assert_eq!((left.file, left.at), (parts[1].0, 10.5), "one place, the last");
+    assert_eq!(book(&library).heard(left), Some((70.5, 200.0)));
+    assert_eq!(book(&library).value(id::PROGRESS), &Value::Number(35.0));
+    let json = fs::read_to_string(place.path("data/backups/library.json"));
+    assert!(json.is_ok_and(|j| j.contains("02 - Part 2.wav")));
+
+    // It's still there when the file has moved, and goes with a part that gets its own page.
+    let moved = place.path("books/Audiobooks/Dune");
+    rename(&folder, &moved);
+    scan(&mut library);
+    assert_eq!(book(&library).place, Some(left));
+    let item = book(&library).id;
+    library.forget_place(item).unwrap();
+    assert!(book(&library).place.is_none() && book(&library).value(id::PROGRESS).is_none());
+}
+
 fn comic(place: &Place, path: &str, pages: usize) {
     let full = place.path(path);
     fs::create_dir_all(full.parent().unwrap()).unwrap();

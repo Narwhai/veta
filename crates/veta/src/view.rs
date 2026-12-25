@@ -12,6 +12,7 @@ mod menus;
 mod merging;
 mod people;
 mod picking;
+mod player;
 mod properties;
 mod series;
 mod settings;
@@ -24,7 +25,7 @@ use rune::{
     Color, Cursor, Cx, El, Icon, Image, PointerButton, Spring, SurfaceFit, TextStyle, Tx, col, el, icon, row, text,
 };
 use rune_kit::{Kit, PaletteSeed, TextInput};
-use veta_core::item::Item;
+use veta_core::item::{File, Item};
 use veta_core::online::Size;
 use veta_core::property::{ItemType, id};
 use veta_core::value::{Kind, Value};
@@ -79,7 +80,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .children(sidebar)
-        .child(col().key("page").grow(1.0).shrink().min_w(0.0).h_full().child(page));
+        .child(col().key("page").grow(1.0).shrink().min_w(0.0).h_full().child(page))
+        .children(player::queue(s, &p));
     let body = col()
         .key("window")
         .w_full()
@@ -87,6 +89,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .fill(p.bg)
         .child(header::header(s, &p))
         .child(below)
+        .children(player::bar(s, &p))
         // The mouse's back button, anywhere a control doesn't take it.
         .pointer_buttons([PointerButton::Back])
         .on_press(|s: &mut App, tx: &mut Tx| {
@@ -136,7 +139,8 @@ fn notice(s: &App, p: &Palette) -> Option<El> {
         .child(text(notice.text.clone()).key("notice-text").font(BODY).color(p.tx).wrap().shrink())
         .children(undo)
         .child(button("notice-dismiss", "Dismiss", p.tx2).on_press(|s: &mut App| s.notice = None));
-    Some(row().key("notice-row").pin(Some(24.0), None, Some(24.0), Some(20.0)).justify_center().child(toast))
+    let bottom = if s.now_playing().is_some() { player::BAR_H + 14.0 } else { 20.0 };
+    Some(row().key("notice-row").pin(Some(24.0), None, Some(24.0), Some(bottom)).justify_center().child(toast))
 }
 
 /// A row's key: unique per group, since an item can be in several.

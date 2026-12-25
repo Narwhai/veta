@@ -92,6 +92,10 @@ impl Library {
                     "in": item.parent,
                     "added": PartialDate::local(item.added).to_string(),
                     "opened": item.opened.map(|at| PartialDate::local(at).to_string()),
+                    "place": item.place.and_then(|p| {
+                        let file = item.files.iter().find(|f| f.id == p.file)?;
+                        Some(json!({ "file": file.path.to_string_lossy(), "seconds": p.at }))
+                    }),
                     "files": item.files.iter().map(|f| f.path.to_string_lossy()).collect::<Vec<_>>(),
                     "values": values,
                     "film": item.film().map(|f| f.url()),

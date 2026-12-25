@@ -166,6 +166,11 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
     let Look { width, ratio, is_listed, under } = look;
     let id = item.id;
     let under = under.unwrap_or_else(|| byline(s, item));
+    let (glyph, word) = match s.plays(item) {
+        true if s.is_playing(id) => (&icons::PAUSE, "Pause"),
+        true => (&icons::PLAY, "Play"),
+        false => (&icons::OPEN, "Open"),
+    };
     let words = if is_listed { search_words(s) } else { Vec::new() };
     let open = el()
         .key("open")
@@ -174,15 +179,15 @@ pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
         .radius(17.0)
         .center()
         .fill(p.accent)
-        .group_opacity(0.0, 1.0)
+        .group_opacity(if s.is_playing(id) { 1.0 } else { 0.0 }, 1.0)
         .hover(Color::WHITE.alpha(0.14))
         .press_scale(0.92)
         .cursor(Cursor::Pointer)
         .role("button")
-        .label(format!("Open {}", item.title()))
-        .help("Open in its app")
+        .label(format!("{word} {}", item.title()))
+        .help(if word == "Open" { "Open in its app" } else { word })
         .on_press(move |s: &mut App| s.open(id))
-        .child(icon(&icons::OPEN, 15.0).color(p.on_accent));
+        .child(icon(glyph, 15.0).color(p.on_accent));
     let is_selected = is_listed && (s.selected == Some(id) || s.picked.contains(&id));
     let ring = is_selected.then_some(p.accent);
     let art = ringed_artwork(s, picture(s, item), item, ratio, ring, p).w_full();

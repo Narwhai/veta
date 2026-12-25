@@ -963,6 +963,7 @@ fn an_album_is_one_card_with_its_songs_on_its_page() {
     assert!(w.app().library.item(w.item("Hiding Places").id).unwrap().opened.is_none());
     w.click("track1");
     assert!(w.item("Hiding Places").opened.is_some(), "a song opens its album");
+    assert_eq!(playing(&w), ("steak knives".to_owned(), true));
     // It can be a book after all.
     w.choose("item-type", "Audiobook");
     assert_eq!(w.item("Hiding Places").value(id::AUTHOR).texts(), ["billy woods"]);
@@ -1109,4 +1110,187 @@ fn the_graph_joins_people_to_what_they_made() {
     assert!(names(&w).is_empty() && w.has("graph-empty") && w.has("graph-part-director"));
     w.click("graph-part-director");
     assert_eq!(names(&w).len(), 5);
+}
+
+/// The song that's in the player, and whether it plays.
+fn playing(w: &Window) -> (String, bool) {
+    let (item, file) = w.app().now_playing().expect("nothing is in the player");
+    let title = file.track.as_ref().map_or(item.title(), |t| &t.title);
+    (title.to_owned(), w.app().player.playing)
+}
+
+fn queued(w: &Window) -> Vec<String> {
+    let queue = w.app().player.queue.as_ref().expect("nothing is queued");
+    let title = |id| w.app().library.file(id).unwrap().1.track.as_ref().unwrap().title.clone();
+    queue.entries().iter().map(|e| title(e.track)).collect()
+}
+
+/// Two albums and a book of two parts, with sound in them.
+fn window_with_sound() -> Window {
+    use crate::player::audio::tests::write_wav;
+    let mut w = Window::over(&["Dune.epub"]);
+    let songs = [
+        ("Ana - Sand (2020)", ["01 - One.wav", "02 - Two.wav", "03 - Three.wav"].as_slice(), 8.0),
+        ("Bo - Water (2021)", &["01 - Rain.wav", "02 - Sea.wav"], 8.0),
+        ("Audiobooks/Stanislaw Lem - Solaris", &["01 - The Arrival.wav", "02 - The Dreams.wav"], 90.0),
+    ];
+    for (n, (folder, files, seconds)) in songs.into_iter().enumerate() {
+        std::fs::create_dir_all(w.dir.join(folder)).unwrap();
+        for (m, file) in files.iter().enumerate() {
+            write_wav(&w.dir.join(folder).join(file), seconds, (n * 10 + m + 1) as i16);
+        }
+    }
+    w.rt.update(|s, _| {
+        let found = veta_core::scan::scan(&s.library.known().unwrap(), |_, _, _| true).unwrap();
+        s.library.apply(found).unwrap();
+        s.library_changed();
+    });
+    w.settle();
+    w
+}
+
+#[test]
+fn an_album_plays_and_more_is_queued_behind_it() {
+    let mut w = window_with_sound();
+    assert!(!w.has("player"), "there's no bar until something plays");
+    w.key(Key::Text(" ".into()));
+    w.open_item("Sand");
+    w.click("item-open");
+    assert_eq!(playing(&w), ("One".to_owned(), true));
+    assert!(w.has("player") && w.has("player-shuffle") && !w.has("player-back"));
+    w.key(Key::Text(" ".into()));
+    assert_eq!(playing(&w), ("One".to_owned(), false));
+    w.click("item-open");
+    assert_eq!(playing(&w), ("One".to_owned(), true), "its page's button goes on with it");
+    w.key_with(Mods::CMD, Key::Right);
+    assert_eq!(playing(&w).0, "Two");
+
+    // A whole album goes after what plays, and one song at the end.
+    w.click("back");
+    let water = w.item("Water").id;
+    w.right_click(&format!("card-{water}"));
+    w.choose_from_menu("Play next");
+    assert_eq!(queued(&w), ["One", "Two", "Rain", "Sea", "Three"]);
+    w.open_item("Water");
+    w.right_click("track0");
+    w.choose_from_menu("Play after");
+    assert_eq!(queued(&w), ["One", "Two", "Rain", "Sea", "Three", "Rain"]);
+
+    // The queue takes one off, and plays another.
+    w.key(Key::Text("q".into()));
+    assert!(w.has("queue") && w.has("queue3-grip") && !w.has("queue1-grip"));
+    w.click("queue3-remove");
+    assert_eq!(queued(&w), ["One", "Two", "Rain", "Three", "Rain"]);
+    w.click("queue-pin");
+    assert!(w.has("queue") && w.app().prefs.is_queue_pinned);
+    w.key(Key::Escape);
+    assert!(w.has("queue"), "Escape goes back, and a pinned one stays");
+
+    // Another album takes its place, and that can be taken back.
+    w.rt.update(|s, _| s.play(water, None));
+    w.settle();
+    assert_eq!(queued(&w), ["Rain", "Sea"]);
+    w.click("notice-undo");
+    assert_eq!((queued(&w).len(), playing(&w)), (5, ("Two".to_owned(), true)));
+
+    // One that leaves the library leaves the queue, and the player goes away with the last.
+    w.click("player-close");
+    assert!(!w.has("player") && !w.has("queue") && w.app().player.queue.is_none());
+}
+
+#[test]
+fn songs_follow_each_other_and_a_book_goes_on_where_it_was_left() {
+    let mut w = window_with_sound();
+    let until = |w: &mut Window, what: &str, is_so: fn(&App) -> bool| {
+        for _ in 0..4000 {
+            w.rt.frame(1.0 / 60.0);
+            w.rt.update(|s, tx| _ = poll(s, 0.0, tx));
+            if is_so(&w.rt.state) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("{what}: {:?} at {}", playing(w), w.app().player.position);
+    };
+    w.rt.update(|s, _| s.player.play_through(crate::player::audio::tests::quick()));
+    let title = |s: &App| s.now_playing().and_then(|(_, f)| Some(f.track.as_ref()?.title.clone())).unwrap_or_default();
+    let is = |s: &App, t: &str| title(s) == t;
+    let (sand, solaris) = (w.item("Sand").id, w.item("Solaris").id);
+    w.rt.update(|s, _| s.play(sand, None));
+    until(&mut w, "the second song", |s| s.now_playing().is_some_and(|(_, f)| f.path.ends_with("02 - Two.wav")));
+    assert!(w.app().player.playing);
+    until(&mut w, "the end", |s| !s.player.playing);
+    assert!(is(w.app(), "One") && w.app().player.position == 0.0, "it waits at the start again");
+
+    // One queued at the last moment still comes next.
+    let sea = w.app().library.item(w.item("Water").id).unwrap().played()[1].id;
+    let water = w.item("Water").id;
+    w.rt.update(|s, _| s.play(sand, None));
+    until(&mut w, "the last seconds", |s| s.player.position > 3.5);
+    w.rt.update(|s, _| s.queue_up(water, Some(sea), true));
+    until(&mut w, "the queued song", |s| s.now_playing().is_some_and(|(_, f)| f.path.ends_with("02 - Sea.wav")));
+    assert_eq!(queued(&w)[..3], ["One", "Sea", "Two"]);
+
+    // Less than a minute of a book is only a look.
+    w.rt.update(|s, _| s.play(solaris, None));
+    w.rt.update(|s, _| s.seek(20.0));
+    w.rt.update(|s, _| s.toggle_playing());
+    assert!(w.item("Solaris").place.is_none() && w.item("Solaris").value(id::STATUS).is_none());
+    w.rt.update(|s, _| s.seek(70.0));
+    assert_eq!(w.item("Solaris").place.map(|p| p.at), Some(70.0));
+    assert_eq!(w.item("Solaris").value(id::STATUS), &Value::Text("In progress".into()));
+    assert_eq!(w.item("Solaris").value(id::PROGRESS), &Value::Number(38.0));
+    w.settle();
+    assert!(w.has("player-back") && !w.has("player-shuffle"));
+    let continued = &w.app().home.continued;
+    assert_eq!(continued.iter().map(|&n| w.app().library.items()[n].title()).collect::<Vec<_>>(), ["Solaris"]);
+
+    // Something else plays meanwhile, and it goes on from there.
+    w.rt.update(|s, _| s.play(sand, None));
+    w.open_item("Solaris");
+    assert!(w.has("item-again"));
+    w.click("item-open");
+    assert!(is(w.app(), "The Arrival") && w.app().player.position >= 70.0);
+    until(&mut w, "the second part", |s| s.now_playing().is_some_and(|(_, f)| f.path.ends_with("02 - The Dreams.wav")));
+    // Its bar covers all of it, so a step back leads into the part before.
+    w.rt.update(|s, _| s.seek(100.0));
+    assert_eq!((w.app().player.position, w.app().reach()), (10.0, (100.0, Some(180.0))));
+    w.rt.update(|s, _| s.seek_by(-15.0));
+    assert!(is(w.app(), "The Arrival") && w.app().player.playing && w.app().reach().0 >= 85.0);
+    w.rt.update(|s, _| s.toggle_playing());
+    w.rt.update(|s, _| s.seek_by(30.0));
+    assert!(is(w.app(), "The Dreams") && !w.app().player.playing, "it's still paused");
+    w.rt.update(|s, _| s.toggle_playing());
+    w.rt.update(|s, _| s.seek(175.0));
+    assert!(w.item("Solaris").place.is_some_and(|p| p.at == 85.0));
+    until(&mut w, "the end of it", |s| !s.player.playing);
+    assert_eq!(w.item("Solaris").value(id::STATUS), &Value::Text("Finished".into()));
+    assert!(w.item("Solaris").place.is_none());
+    w.settle();
+    w.click("notice-undo");
+    assert_eq!(w.item("Solaris").value(id::STATUS), &Value::Text("In progress".into()));
+}
+
+#[test]
+fn the_queue_comes_back_paused() {
+    let mut w = window_with_sound();
+    let sand = w.item("Sand").id;
+    w.rt.update(|s, _| {
+        s.play(sand, None);
+        s.play_next();
+        s.seek(4.0);
+    });
+    let saved = w.app().paused().and_then(|p| serde_json::to_string(&p).ok()).unwrap();
+    w.rt.update(|s, _| s.stop_playing());
+    assert!(w.app().player.queue.is_none());
+    w.rt.update(|s, _| s.put_back(serde_json::from_str(&saved).unwrap()));
+    assert_eq!((playing(&w), w.app().player.position), (("Two".to_owned(), false), 4.0));
+    w.settle();
+    w.click("player-play");
+    assert_eq!((playing(&w), w.app().player.position), (("Two".to_owned(), true), 4.0));
+    // The folder goes, and all of it with it.
+    let root = w.app().library.roots()[0].id;
+    w.rt.update(|s, _| s.remove_folder(root));
+    w.settle();
+    assert!(!w.has("player") && w.app().player.queue.is_none());
 }

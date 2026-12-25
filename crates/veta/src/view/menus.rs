@@ -8,6 +8,7 @@ use veta_core::query::{Direction, Sort};
 use super::*;
 use crate::app::Menu;
 use crate::app::home::{FINISHED, IN_PROGRESS, Shelf};
+use crate::player::audio::can_play;
 
 pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
     let Some((menu, at)) = s.menu.clone() else { return };
@@ -52,9 +53,26 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                 let label = if is_on { format!("Not {word}") } else { format!("Mark as {word}") };
                 item(&label, move |s, _| s.set_status(&[id], (!is_on).then_some(status)))
             };
+            let plays = s.plays(found);
+            let word = match () {
+                _ if !plays => "Open",
+                _ if s.is_playing(id) => "Pause",
+                _ => "Play",
+            };
+            let mut built =
+                built.group_label(found.title().to_owned()).item(item(word, move |s, _| s.open(id)).disabled(gone));
+            if plays {
+                built = built
+                    .item(item("Play next", move |s, _| s.queue_up(id, None, true)))
+                    .item(item("Play after", move |s, _| s.queue_up(id, None, false)));
+            }
+            if found.place.is_some() {
+                built = built.item(item("Play from the start", move |s, _| s.play_again(id)));
+            }
+            if found.item_type == ItemType::Album && s.peri.is_some() {
+                built = built.item(item("Open in Peri", move |s, _| s.open_in_peri(id)).disabled(gone));
+            }
             built
-                .group_label(found.title().to_owned())
-                .item(item("Open", move |s, _| s.open(id)).disabled(gone))
                 .item(item("Show in folder", move |s, _| s.reveal(id)))
                 .separator()
                 .item(status(IN_PROGRESS, "in progress"))
@@ -131,6 +149,18 @@ pub fn menu(s: &App, kit: &Kit, layer: &mut Vec<El>) {
                 .item(item("Show in folder", move |s, _| s.reveal(id)))
                 .separator()
                 .item(item(&format!("Not this {}", who.title()), move |s, _| s.set_apart(person, id)))
+        }
+        Menu::Song(id, file) => {
+            let Some((_, found)) = s.library.file(file) else { return };
+            let title = found.track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+            let path = found.path.clone();
+            let plays = can_play(&path);
+            built
+                .group_label(title)
+                .item(item("Play next", move |s, _| s.queue_up(id, Some(file), true)).disabled(!plays))
+                .item(item("Play after", move |s, _| s.queue_up(id, Some(file), false)).disabled(!plays))
+                .separator()
+                .item(item("Show in folder", move |s, _| s.reveal_file(&path)))
         }
         Menu::Value(id, value) => {
             let Some(property) = s.library.catalog().get(&id) else { return };

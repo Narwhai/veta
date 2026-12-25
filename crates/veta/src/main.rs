@@ -9,6 +9,7 @@ mod files;
 mod graph;
 mod icons;
 mod palette;
+mod player;
 mod prefs;
 mod view;
 
@@ -161,6 +162,42 @@ fn main() {
                 if let Some(id) = s.library.items().iter().find(is_long).map(|i| i.id) {
                     s.show_item(id);
                 }
+            }),
+            // An album that plays, with the queue over it.
+            ("playing", |s| {
+                let is_long = |i: &&Item| i.item_type == ItemType::Album && i.files.len() > 10;
+                let mut albums = s.library.items().iter().filter(is_long).map(|i| (i.id, i.played()[3].id));
+                let (Some((id, song)), Some((other, _))) = (albums.next(), albums.next()) else { return };
+                s.show_item(id);
+                s.play(id, Some(song));
+                s.queue_up(other, None, true);
+                s.seek(71.0);
+                s.toggle_queue();
+            }),
+            ("queue-pinned", |s| {
+                let mut albums = s.library.items().iter().filter(|i| i.item_type == ItemType::Album);
+                let Some(id) = albums.nth(12).map(|i| i.id) else { return };
+                s.play(id, None);
+                s.prefs.is_queue_pinned = true;
+                s.toggle_queue();
+                if let Some(at) = s.views.iter().position(|v| v.types == [ItemType::Album]) {
+                    scene_view(s, at);
+                }
+            }),
+            ("audiobook", |s| {
+                let mut books = s.library.items().iter().filter(|i| i.item_type == ItemType::Audiobook);
+                let Some(id) = books.next().map(|i| i.id) else { return };
+                s.show_item(id);
+                s.play(id, None);
+                s.seek(2538.0);
+            }),
+            ("audiobook-left", |s| {
+                let mut books = s.library.items().iter().filter(|i| i.item_type == ItemType::Audiobook);
+                let Some(id) = books.next().map(|i| i.id) else { return };
+                s.show_item(id);
+                s.play(id, None);
+                s.seek(2538.0);
+                s.stop_playing();
             }),
             // This needs two copies of something.
             ("merge", |s| {

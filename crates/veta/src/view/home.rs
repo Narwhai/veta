@@ -69,7 +69,17 @@ fn cards(s: &App, strip: Strip, inner: f32, p: &Palette) -> Option<El> {
         // Where someone is in a series says more here than who made it.
         let next = s.library.next_in(item).filter(|_| strip == Strip::Continued);
         let next = next.and_then(|i| i.label()).map(|label| format!("Next: {label}"));
-        card(s, format!("{key}-{}", item.id), item, look(CARD_W, next), p)
+        let left = item
+            .place
+            .and_then(|place| item.heard(place))
+            .map(|(behind, all)| format!("{} left", Kind::Duration.display(&Value::Number((all - behind).floor()))));
+        card(
+            s,
+            format!("{key}-{}", item.id),
+            item,
+            look(CARD_W, next.or(left.filter(|_| strip == Strip::Continued))),
+            p,
+        )
     });
     let is_longer = items.len() as f32 * (CARD_W + CARD_GAP) - CARD_GAP > inner;
     let arrow = |forward: bool| {

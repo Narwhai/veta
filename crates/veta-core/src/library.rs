@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::extract;
 use crate::extract::Format;
-use crate::item::{File, FileId, Item, ItemId, Metadata, Parts, Track};
+use crate::item::{File, FileId, Item, ItemId, Metadata, Parts, Place, Track};
 use crate::online::Titles;
 use crate::property::{Catalog, ItemType, Origin, Property, PropertyId, id};
 use crate::query::{View, ViewId};
@@ -79,10 +79,10 @@ pub struct Library {
     catalog: Catalog,
     roots: Vec<Root>,
     items: Vec<Item>,
-    /// Where each is among them.
     /// How many of them are things. Everyone comes after.
     things: usize,
-    places: HashMap<ItemId, usize>,
+    /// Where each is among them.
+    index: HashMap<ItemId, usize>,
     /// Who a name on something is, by its key.
     named: HashMap<(String, ItemId), ItemId>,
     views: Vec<View>,
@@ -121,7 +121,7 @@ impl Library {
             roots: Vec::new(),
             items: Vec::new(),
             things: 0,
-            places: HashMap::new(),
+            index: HashMap::new(),
             named: HashMap::new(),
             views: Vec::new(),
             titles: Titles::default(),
@@ -154,7 +154,12 @@ impl Library {
     }
 
     pub fn item(&self, id: ItemId) -> Option<&Item> {
-        self.places.get(&id).map(|&at| &self.items[at])
+        self.index.get(&id).map(|&at| &self.items[at])
+    }
+
+    /// A file, and what it's of.
+    pub fn file(&self, id: FileId) -> Option<(&Item, &File)> {
+        self.items().iter().find_map(|i| Some((i, i.files.iter().find(|f| f.id == id)?)))
     }
 
     pub fn views(&self) -> &[View] {
@@ -210,7 +215,7 @@ impl Library {
 
     /// Notes where each item is.
     fn place(&mut self) {
-        self.places = self.items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
+        self.index = self.items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
     }
 
     /// Reads one item again after a change to it.
@@ -255,12 +260,15 @@ impl Library {
         let mut meta = self.cache.prepare("SELECT meta FROM readings WHERE fingerprint = ? AND meta IS NOT NULL")?;
         let roots: HashMap<RootId, &Path> = self.roots.iter().map(|r| (r.id, r.path.as_path())).collect();
         let mut stmt = self.db.prepare(
-            "SELECT i.id, i.type, i.added, f.id, f.root, f.path, f.size, f.missing_since, f.fingerprint, i.parent
+            "SELECT i.id, i.type, i.added, f.id, f.root, f.path, f.size, f.missing_since, f.fingerprint, i.parent,
+                    p.at, p.saved
              FROM items i JOIN files f ON f.item = i.id JOIN roots r ON r.id = f.root
+             LEFT JOIN places p ON p.file = f.id
              WHERE r.active AND (?1 IS NULL OR i.id = ?1) ORDER BY i.id, f.id",
         )?;
         let mut rows = stmt.query([&only])?;
         let mut items: Vec<Parts> = Vec::new();
+        let mut place_saved = i64::MIN;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let item = ItemId::parse(&id).ok_or("Unreadable item id")?;
@@ -275,6 +283,14 @@ impl Library {
                     parent: row.get::<_, Option<String>>(9)?.as_deref().and_then(ItemId::parse),
                     ..Parts::new(item, item_type, row.get(2)?)
                 });
+                place_saved = i64::MIN;
+            }
+            // Two copies that were made one can each have a place. The later one is where they are.
+            if let (Some(at), Some(saved)) = (row.get(10)?, row.get::<_, Option<i64>>(11)?)
+                && saved > place_saved
+                && let Some(parts) = items.last_mut()
+            {
+                (parts.place, place_saved) = (Some(Place { file: FileId(row.get(3)?), at }), saved);
             }
             let relative: String = row.get(5)?;
             let reading: Option<String> = meta.query_row([row.get::<_, [u8; 32]>(8)?], |r| r.get(0)).optional()?;
@@ -478,6 +494,21 @@ impl Library {
     /// Forgets every time an item was opened.
     pub fn forget_openings(&mut self, item: ItemId) -> Result<()> {
         self.db.execute("DELETE FROM openings WHERE item = ?", [item.to_string()])?;
+        self.refresh(item)
+    }
+
+    /// Keeps how far someone got in something, in place of where they were in it before.
+    pub fn set_place(&mut self, place: Place) -> Result<()> {
+        let item = self.file(place.file).ok_or("Unknown file")?.0.id;
+        let tx = self.begin()?;
+        forget_place(&tx, item)?;
+        tx.execute("INSERT INTO places(file, at, saved) VALUES (?,?,?)", params![place.file.0, place.at, unix_now()])?;
+        tx.commit()?;
+        self.refresh(item)
+    }
+
+    pub fn forget_place(&mut self, item: ItemId) -> Result<()> {
+        forget_place(&self.db, item)?;
         self.refresh(item)
     }
 
@@ -730,6 +761,11 @@ impl Library {
 }
 
 /// A folder's real path, as text.
+fn forget_place(db: &Connection, item: ItemId) -> Result<()> {
+    db.execute("DELETE FROM places WHERE file IN (SELECT id FROM files WHERE item = ?)", [item.to_string()])?;
+    Ok(())
+}
+
 fn folder(path: &Path) -> Result<String> {
     let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     if !real.is_dir() {

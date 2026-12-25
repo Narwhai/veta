@@ -153,9 +153,11 @@ impl Home {
             found.sort_by(|(a, _), (b, _)| b.cmp(a));
             found.into_iter().map(|(_, n)| n).take(IN_A_ROW).collect()
         }
-        self.continued = ranked(items, |i| has_status(i, IN_PROGRESS).then_some((i.opened, i.added)));
+        // A book that's heard again is still finished, but it's gone on with too.
+        let is_begun = |i: &Item| has_status(i, IN_PROGRESS) || i.place.is_some();
+        self.continued = ranked(items, |i| is_begun(i).then_some((i.opened, i.added)));
         // What's in progress is right above.
-        self.opened = ranked(items, |i| i.opened.filter(|_| !has_status(i, IN_PROGRESS)));
+        self.opened = ranked(items, |i| i.opened.filter(|_| !is_begun(i)));
         self.added = ranked(items, |i| Some(i.added));
 
         let is_new = |i: &Item| {

@@ -9,7 +9,7 @@ use super::{Error, Result, films, unix_now, write_view};
 use crate::property::ItemType;
 use crate::query::View;
 
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 pub(super) const V1: &str = "
 -- A removed folder stays, inactive, with its files: nothing typed is lost with it.
@@ -89,6 +89,15 @@ ALTER TABLE items ADD COLUMN parent TEXT REFERENCES items(id) ON DELETE SET NULL
 CREATE INDEX items_parent ON items(parent);
 PRAGMA user_version = 5;";
 
+const V6: &str = "
+-- How far someone got in something, by file since copies differ: how many seconds into it.
+CREATE TABLE places (
+    file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    at REAL NOT NULL CHECK(at >= 0),
+    saved INTEGER NOT NULL
+);
+PRAGMA user_version = 6;";
+
 /// Opens `library.db` in `dir`, first backing it up if it hasn't been today. The backup comes
 /// back for the JSON copy that goes with it.
 pub(super) fn open(dir: &Path) -> Result<(Connection, Option<Backup>)> {
@@ -112,7 +121,7 @@ pub(super) fn prepare(db: &mut Connection) -> Result<()> {
     if version > VERSION {
         return Err("This library needs a newer version of Veta.".into());
     }
-    for step in [V1, V2, V3, V4, V5].iter().skip(version as usize) {
+    for step in [V1, V2, V3, V4, V5, V6].iter().skip(version as usize) {
         tx.execute_batch(step)?;
     }
     if version == 0 {

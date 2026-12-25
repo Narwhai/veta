@@ -383,7 +383,7 @@ fn builtins() -> Vec<Property> {
         (id::AUDIO_LANGUAGE, "Audio language", List, Builtin, SCREEN),
         (id::SUBTITLE_LANGUAGE, "Subtitle language", List, Builtin, SCREEN),
         (id::STATUS, "Status", Text, Builtin, &[]),
-        (id::PROGRESS, "Progress", Number, Builtin, &[]),
+        (id::PROGRESS, "Progress %", Number, Builtin, &[]),
         (id::RATING, "Rating", Number, Builtin, &[]),
         (id::DESCRIPTION, "Description", Notes, Builtin, &[]),
         (id::ISBN, "ISBN", List, Builtin, WRITTEN),

@@ -31,26 +31,46 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     };
     let art = artwork(s, image, item, ratio, p).key("item-art").w(width);
 
-    let verb = match (is_read, is_heard, &s.peri) {
-        (true, ..) => "Read",
-        (_, true, Some(_)) => "Open in Peri",
-        (_, true, None) => "Play",
-        _ if item.item_type == ItemType::Game => "Play",
+    let plays = s.plays(item);
+    let verb = match () {
+        _ if s.is_playing(id) => "Pause",
+        _ if s.is_current(id) => "Continue",
+        _ if is_read => "Read",
+        _ if is_heard || item.item_type == ItemType::Game => "Play",
         _ => "Watch",
     };
+    let place = item.place.filter(|_| plays && !s.is_current(id)).and_then(|place| item.heard(place));
     let next = s.next_part.filter(|_| item.is_series()).and_then(|id| s.library.item(id)).and_then(Item::label);
     let word = match next {
         Some(next) => format!("{verb} {next}"),
         None if item.is_series() => format!("{verb} again"),
+        None if let Some((behind, _)) = place => {
+            format!("Continue from {}", Kind::Duration.display(&Value::Number(behind.floor())))
+        }
         None => verb.to_owned(),
     };
-    let open = button("item-open", &icons::OPEN, &word, true, p).help("Open in its app (Ctrl+O)");
+    let (glyph, help) = match plays {
+        true if s.is_playing(id) => (&icons::PAUSE, "Pause (Space)"),
+        true => (&icons::PLAY, "Play (Ctrl+O)"),
+        false => (&icons::OPEN, "Open in its app (Ctrl+O)"),
+    };
+    let open = button("item-open", glyph, &word, true, p).help(help);
     let open = match s.library.is_available(item) {
         true => open.on_press(move |s: &mut App| s.open(id)),
         false => open.disabled(true).opacity(0.5),
     };
     let folder =
         button("item-reveal", &icons::FOLDER, "Show in folder", false, p).on_press(move |s: &mut App| s.reveal(id));
+    let shuffle = (plays && item.item_type == ItemType::Album).then(|| {
+        button("item-shuffle", &icons::SHUFFLE, "Shuffle", false, p).on_press(move |s: &mut App| s.play_shuffled(id))
+    });
+    let again = place.map(|_| {
+        button("item-again", &icons::UNDO, "From the start", false, p).on_press(move |s: &mut App| s.play_again(id))
+    });
+    let peri =
+        s.peri.as_ref().filter(|_| item.item_type == ItemType::Album && s.library.is_available(item)).map(|_| {
+            button("item-peri", &icons::OPEN, "Open in Peri", false, p).on_press(move |s: &mut App| s.open_in_peri(id))
+        });
     // What was measured, just below, has a video's length.
     let by = people::byline(s, item, p);
     let under = match item.item_type {
@@ -115,6 +135,9 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
                 .gap(8.0)
                 .flex_wrap()
                 .children(item.person.is_none().then_some(open))
+                .children(shuffle)
+                .children(again)
+                .children(peri)
                 .children(item.person.is_none().then_some(folder))
                 .children(person_page(item, p))
                 .children(films::actions(s, item, p))

@@ -98,8 +98,7 @@ views are in the database and values need no ids of their own.
 ## Music and audiobooks
 
 An album is one item and its songs are its files, not items of their own: 1,600 songs would bury
-everything else, and playing songs is Peri's job. So Veta knows an album's songs only from their
-files. `File::track` says which each is, and `Item::tracks` lists them once each, however many copies
+everything else. So Veta knows an album's songs only from their files. `File::track` says which each is, and `Item::tracks` lists them once each, however many copies
 there are.
 
 A song's tags say which album it's on, and the album's title, artist and year put it there. That's
@@ -111,9 +110,35 @@ is an *Audio* by itself otherwise.
 An audiobook is the same thing with an author for an artist. It's matched with Open Library, as books
 are.
 
-**Peri** is found by its desktop entry, or as `peri` in the path. It's given all of an album's files,
-the one that was pressed first. Peri up to 0.1 opens a window with only those; later ones show the
-album in the library of the Peri that's running.
+### Playing them
+
+Veta plays whole things: an album from start to finish, a book from where it was left. What's about
+songs stays in Peri: views of songs, everyone credited on one, labels, bands and their members, play
+counts and Last.fm. *Open in Peri* leads there. Whether Veta should do all of that one day is for
+much later, once it's been lived with.
+
+- `player/queue.rs` is Peri's queue. It holds files by id, so it survives a scan, and `queue.json`
+  beside the library brings it back. Peri asks before an album replaces songs that were queued by
+  hand; here it just does, and the message can undo it.
+- `player/audio.rs` is rodio. The next song is given to the player five seconds before it's needed and
+  waits behind the one that plays, so there's no gap. It can't be taken back, so if the queue changes
+  in those seconds the one that plays is loaded again where it is.
+- A new player starts with a short silence that swallows up to 512 samples of what follows. So a song
+  goes in before the player is connected to anything.
+- What rodio can't decode (Opus, Monkey's Audio, WavPack, Musepack) opens in the system's player.
+
+A place is a row in `places`: a file, and how many seconds into it. It's the file's because copies
+differ, but there's one per item, the last. It's written every ten seconds, when it's paused, and when
+something else plays. Less than a minute of a book is only a look, and keeps nothing. *Progress %* is
+worked out from the place, so typing one still wins. *In progress* and *Finished* are written as edits,
+as if someone had set them: worked out, they'd lose to a *Planned* typed before starting.
+
+A book is often many files (84 for a book of 1:48), so the bar, the arrow keys and the 15 and 30
+second skips go by the whole book.
+
+**Peri** is found by its desktop entry, or as `peri` in the path, and given all of an album's files.
+Peri up to 0.1 opens a window with only those; later ones show the album in the library of the Peri
+that's running.
 
 ## Games
 
@@ -285,10 +310,11 @@ In the order planned:
 2. Calibre import.
 3. Covers and details for games. libretro has covers on GitHub and needs no key; IGDB knows more, but
    each person would need a key of their own.
+4. For what plays: media keys (MPRIS on Linux), scrobbling to Last.fm, the chapters inside an `.m4b`,
+   and faster speech at the same pitch, which rodio can't do.
 
-Status and progress are properties already, set by hand until a reader fills them in. Reading
-positions will belong to the file, since copies differ, and be stored with the text around them so
-they survive a changed file. Highlights get their own table, so views can list them.
+A reader keeps its place, status and progress as the player does. A place in a book also needs the text
+around it, so it survives a changed file. Highlights get their own table, so views can list them.
 
 ## The EPUB reader
 

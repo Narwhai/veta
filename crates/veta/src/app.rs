@@ -9,17 +9,19 @@ mod managing;
 mod merging;
 mod people;
 mod picking;
+pub mod playing;
 pub mod series;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use rune::{FileDialogOptions, Live, PointerPress, TextEdit, Tx, Waker};
-use veta_core::item::{Item, ItemId};
+use veta_core::item::{FileId, Item, ItemId};
 use veta_core::property::{self, ItemType, Property, PropertyId};
 use veta_core::query::{Evaluated, Layout, Sort, View, ViewId, evaluate};
 use veta_core::scan::{self, Found, Stage};
@@ -36,6 +38,7 @@ pub use keys::on_key;
 pub use managing::Manager;
 pub use merging::Merger;
 pub use picking::Shared;
+use playing::Player;
 
 /// How long after the last change a view is saved. Dragging a slider or typing a filter changes
 /// it many times a second.
@@ -134,6 +137,8 @@ pub enum Menu {
     },
     /// A value of a property that holds names.
     Value(PropertyId, String),
+    /// A song of an album, or a part of a book.
+    Song(ItemId, FileId),
 }
 
 /// A row of the list.
@@ -153,6 +158,7 @@ pub enum Reorderable {
     Views,
     Sorts,
     Columns,
+    Queue,
 }
 
 /// A drag of one row: which, and how far it has gone.
@@ -189,6 +195,8 @@ pub enum Undo {
     Merge(Box<Merged>),
     /// Changes to many items, in the order they were made.
     Change(Vec<Before>),
+    /// A queue that another took the place of.
+    Queue(Box<playing::Paused>),
 }
 
 pub struct App {
@@ -196,7 +204,7 @@ pub struct App {
     pub prefs: Prefs,
     pub art: Option<Art>,
     waker: Option<Waker>,
-    /// Peri, which plays what's listened to.
+    /// Peri, which knows more about music.
     pub peri: Option<files::Peri>,
     /// Without a window, so nothing goes online either.
     headless: bool,
@@ -221,6 +229,7 @@ pub struct App {
     history: Vec<Page>,
     pub home: home::Home,
     pub graph: Graph,
+    pub player: Player,
     /// What comes next in the series that's open.
     pub next_part: Option<ItemId>,
     /// Whether something else looks like what's open.
@@ -282,6 +291,7 @@ impl App {
         let views = library.views().to_vec();
         let active = views.iter().position(|v| Some(v.id) == prefs.view).unwrap_or(0);
         let graph = Graph::new(prefs.graph.camera, prefs.graph.scope.clone());
+        let player = Player::new(prefs.volume);
         let mut app = App {
             library,
             prefs,
@@ -302,6 +312,7 @@ impl App {
             history: Vec::new(),
             home: home::Home::new(),
             graph,
+            player,
             next_part: None,
             has_copies: false,
             toggled_seasons: Vec::new(),
@@ -369,7 +380,10 @@ impl App {
         // It waited for the thread that lays it out.
         self.refresh_graph();
         self.peri = files::Peri::find();
-        if !headless {
+        if headless {
+            self.player.silence();
+        } else {
+            self.restore_queue();
             self.shuffle_picks();
             self.connect();
             self.rescan();
@@ -611,6 +625,7 @@ impl App {
                 self.keep(|l| before.iter().rev().try_for_each(|b| l.undo(b)));
                 self.views_changed();
             }
+            Some(Undo::Queue(before)) => self.bring_back_queue(*before),
             None => {}
         }
     }
@@ -657,6 +672,7 @@ impl App {
             self.editor = None;
         }
         self.picks_changed();
+        self.check_queue();
         self.home.update(&self.library);
         self.graph.invalidate();
         self.refresh_graph();
@@ -883,10 +899,13 @@ impl App {
 
     // Items
 
-    /// Opens an item's file in the system's app for it.
-    /// A series opens what's next in it.
+    /// Opens an item's file in the system's app for it, or plays it here if it's heard. A series
+    /// opens what's next in it.
     pub fn open(&mut self, id: ItemId) {
         let id = self.file_item(id);
+        if self.library.item(id).is_some_and(|i| self.plays(i)) {
+            return self.play_or_pause(id);
+        }
         if let Some(path) = self.main_path(id) {
             self.open_file(id, &path);
         }
@@ -900,12 +919,8 @@ impl App {
         next.map_or(id, |i| i.id)
     }
 
-    /// Opens one of an item's files, and notes when. What's listened to goes to Peri if it's here,
-    /// all of it, with this one first.
+    /// Opens one of an item's files in the system's app for it, and notes when.
     pub fn open_file(&mut self, id: ItemId, path: &Path) {
-        let item = self.library.item(id).filter(|i| i.item_type.is_heard());
-        let there = item.into_iter().flat_map(|i| &i.files).filter(|f| f.missing_since.is_none());
-        let others = there.map(|f| f.path.clone()).filter(|p| p != path);
         // A desktop hands what it has no app for to a browser, or does nothing.
         let platform = self.library.item(id).filter(|i| i.item_type == ItemType::Game && !self.headless);
         if let Some(game) = platform.filter(|_| !files::has_app(path)) {
@@ -915,11 +930,20 @@ impl App {
             ));
         }
         // Headless runs don't start other apps.
-        let opened = match self.peri.as_ref().filter(|_| item.is_some()) {
-            _ if self.headless => Ok(()),
-            Some(peri) => peri.open(&std::iter::once(path.to_owned()).chain(others).collect::<Vec<_>>()),
-            None => files::open(path),
-        };
+        let opened = if self.headless { Ok(()) } else { files::open(path) };
+        self.note_opened(id, opened);
+    }
+
+    /// Has Peri show an album.
+    pub fn open_in_peri(&mut self, id: ItemId) {
+        let Some((item, peri)) = self.library.item(id).zip(self.peri.as_ref()) else { return };
+        let there = item.files.iter().filter(|f| f.missing_since.is_none());
+        let songs: Vec<PathBuf> = there.map(|f| f.path.clone()).collect();
+        let opened = if self.headless { Ok(()) } else { peri.open(&songs) };
+        self.note_opened(id, opened);
+    }
+
+    fn note_opened(&mut self, id: ItemId, opened: Result<(), String>) {
         match opened {
             Ok(()) => {
                 self.keep(|l| l.mark_opened(id));
@@ -986,11 +1010,14 @@ impl App {
 
     // Reordering
 
-    pub fn reorder_len(&self, list: Reorderable) -> usize {
+    /// The places a list's rows can be moved between.
+    pub fn reorder_range(&self, list: Reorderable) -> Range<usize> {
         match list {
-            Reorderable::Views => self.views.len(),
-            Reorderable::Sorts => self.view().sorts.len(),
-            Reorderable::Columns => self.view().columns.len(),
+            Reorderable::Views => 0..self.views.len(),
+            Reorderable::Sorts => 0..self.view().sorts.len(),
+            Reorderable::Columns => 0..self.view().columns.len(),
+            // What has played stays where it was.
+            Reorderable::Queue => self.player.queue.as_ref().map_or(0..0, |q| q.pos() + 1..q.entries().len()),
         }
     }
 
@@ -1012,6 +1039,7 @@ impl App {
             }
             Reorderable::Sorts => self.edit_view(|v| shift::<Sort>(&mut v.sorts, from, to)),
             Reorderable::Columns => self.edit_view(|v| shift::<PropertyId>(&mut v.columns, from, to)),
+            Reorderable::Queue => self.move_in_queue(from, to),
         }
     }
 }
@@ -1031,6 +1059,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= s.drain_films(tx);
     changed |= s.drain_people();
     changed |= s.poll_graph(now, tx);
+    changed |= s.poll_player(tx);
     changed |= s.art.as_ref().is_some_and(Art::drain);
     match s.unsaved_since.map(|at| SAVE_AFTER.saturating_sub(at.elapsed())) {
         Some(Duration::ZERO) => s.save_views(),
@@ -1052,6 +1081,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 /// `AppSpec::on_close`: saves what's still being typed.
 pub fn on_close(s: &mut App, _tx: &mut Tx) {
     s.save_key();
+    s.put_away();
     s.close_editor();
     s.close_panel();
 }

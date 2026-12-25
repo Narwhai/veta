@@ -7,13 +7,13 @@ for music.
 
 Your files are only read, never moved, renamed or changed.
 
-**Status:** early. The app shows ebooks (EPUB), PDFs, comics and manga (CBZ), films, shows and other videos,
-and opens them in your usual apps. See
+**Status:** early. The app shows ebooks (EPUB), PDFs, comics and manga (CBZ), films, shows and other
+videos, and opens them in your usual apps. Albums and audiobooks play in Veta itself. See
 [docs/design.md](docs/design.md) for the design, the decisions behind it and what's next.
 
 ## Run
 
-Building needs Rust 1.95 or newer, and on Linux `libxkbcommon` and `wayland`. Reading videos needs
+Building needs Rust 1.95 or newer, and on Linux `libxkbcommon`, `wayland` and `alsa-lib`. Reading videos needs
 FFmpeg (`ffprobe` and `ffmpeg`).
 
 ```sh
@@ -22,16 +22,25 @@ cargo run --release -p veta
 
 - **Home** has what you're in the middle of, what you opened and added last, something to pick that
   you haven't started, and what your library is made of. Press a director, genre, country or decade
-  for everything it has. *Continue* shows what's marked as in progress: right-click to mark
-  something.
+  for everything it has. *Continue* shows what's in progress. Audiobooks get there by
+  themselves; right-click anything else to mark it.
 - **Views** are in the Library tab's sidebar. Each keeps its own types, filters, sorts, grouping and layout.
   Right-click one to rename, duplicate or delete it, and drag to reorder.
 - **Shows and comics** are one card each, with their episodes or volumes on their page. Mark what
   you've finished, and *Watch* or *Read* opens the next one. They're put together by their files'
   names, such as `Show S01E02` or `Manga v03`. Change an episode's or volume's *Series* to move it.
-- **Albums** are one card each, with their songs on their page, put together by their tags. They open
-  in [Peri](https://github.com/Narwhai/peri) if you have it, and in your usual player otherwise.
-  Audiobooks are told from music by their genre, their folder or `.m4b`.
+- **Albums** are one card each, with their songs on their page, put together by their tags. They play
+  here, without gaps between songs. Right-click an album or a song for *Play next* or *Play after*,
+  which put it right after what's playing or at the end of the queue. If you have
+  [Peri](https://github.com/Narwhai/peri), *Open in Peri* shows an album there, with everyone credited
+  on it.
+- **Audiobooks** go on from where you left them, and the bar covers the whole book, however many files
+  it's in. After a minute they're *In progress* and on Home, and at the end they're *Finished*. They're
+  told from music by their genre, their folder or `.m4b`. Recordings of 20 minutes or more keep their
+  place too.
+- **The queue** (Q) lists what's next. Drag to reorder, double-click to play, and pin it to keep it
+  beside the page. It's still there the next time you open Veta, paused.
+- MP3, FLAC, Ogg Vorbis, AAC, ALAC, WAV and AIFF play here. Opus and the rest open in your usual player.
 - **People** are everyone your books, films and albums name. Press a name to see all they did, whatever
   it was, and who they often did it with. Give them a rating, notes or your own properties. Two names
   for one person can be joined with *Merge…*, and right-clicking something on their page says it's by
@@ -67,8 +76,10 @@ cargo run --release -p veta
   needs no key, and sends Open Library only ISBNs, titles and authors.
 - **Two copies** of the same thing become one with *Merge…* on its page, which first shows what looks
   alike. Only Veta's list changes, never the files. A file can be given its own page again.
-- **Keys:** arrows move through a view, Enter opens an item's page and Space picks it. `/` or Ctrl+F searches,
-  Ctrl+O opens the file, Escape goes back. Ctrl+1 to Ctrl+3 switch tabs.
+- **Keys:** arrows move through a view, Enter opens an item's page and Ctrl+Space picks it. `/` or Ctrl+F searches,
+  Ctrl+O opens or plays it, Escape goes back. Ctrl+1 to Ctrl+3 switch tabs.
+  While something plays: Space pauses, Ctrl+←/→ go to the previous or next song, Shift+←/→ go 5 seconds
+  back or on, and S, R, M and Q are shuffle, repeat, mute and the queue.
 
 There's a command-line tool for the same library, too:
 
