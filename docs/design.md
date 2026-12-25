@@ -19,6 +19,11 @@ fingerprint: a hash of the size with the start, middle and end. A new file joins
 it has the same content, the same ISBN, IMDb or TMDB ID, or the same title together with the same
 author (books) or year (movies). Similar titles are never guessed at. `merge` and `split` correct it.
 
+Merging is by hand, and the app offers what `look_alikes` finds: matched with the same work, or with
+the same title before its subtitle and no author, director or year that disagrees. It can only
+offer, since a translation is the same work and someone may well want both. `merge` hands back what
+`unmerge` needs to undo it.
+
 Nothing is deleted by a scan. A file that's gone is marked missing, one on an unplugged drive isn't
 even that, and removing a folder only hides its items.
 
@@ -92,8 +97,8 @@ views are in the database and values need no ids of their own.
 
 ## Matching
 
-`online` looks movies and shows up on TMDB, and manga on MangaUpdates. Which one an item is goes in
-`library.db`, since a person may
+`online` looks movies and shows up on TMDB, manga on MangaUpdates, and books on Open Library. Which
+one an item is goes in `library.db`, since a person may
 have chosen it. What TMDB says about the film goes in the cache with the date, is fetched again
 after five months, and is thrown away after six, which is as long as TMDB's terms let it be kept.
 
@@ -122,7 +127,26 @@ not earlier, and authors have to agree when the files name them. A comic keeps t
 give it, since which of MangaUpdates' names is English isn't said. Western comics are mostly not
 there, and stay as they are.
 
-It searches in widening steps, stopping once it's sure: by title and year, by title alone, by the
+**Books** are matched with an edition on Open Library, by ISBN where there is one, which settles it.
+E-books' ISBNs are often not there, so the rest go by title and author, and then by title alone,
+which is only sure when it's long and nearly every edition by it is of one work. Works are there
+several times over, and the one with the most editions is taken. Authors are listed in their own
+script, so `author_alternative_name` is searched too: it has "Sayaka Murata" for 村田沙耶香.
+
+It asks not to be sent hundreds of requests for one book each, so up to 25 are asked about at once.
+A hundred books take about ten requests and fifteen seconds.
+
+Anyone can edit Open Library, so a book's own file comes first, and Open Library fills in the rest.
+Genres are the exception, since files have a shop's codes. They're a short list worked out from
+Open Library's subjects, or from the file's when those say more. Subjects are kept as a property of
+their own, without the ones in other languages or about how a book was sold. What belongs to an
+edition, such as its publisher, is only taken when the ISBN is the same. A first year of publication
+after the file's own is a half-made record, and left out.
+
+Of 95 books, this matched 89 in December 2026, all of them right as far as could be told by reading
+the list, left 2 to check and didn't find 4, which aren't there.
+
+Films are searched for in widening steps, stopping once it's sure: by title and year, by title alone, by the
 title without its first or last words, and through everything the director made.
 
 On a library of 156 films, mostly arthouse, foreign and shorts, this matched 146 in December 2026, all
@@ -137,8 +161,8 @@ as the app is set. Both are properties too, whichever is the title, so filters o
 with the setting.
 
 **Privacy.** Nothing goes online until someone says so, in the offer above their films or in
-settings. TMDB is sent titles, directors, years and IMDb IDs, and MangaUpdates titles. Each is asked
-about on its own. Folder names are used to compare, and never sent.
+settings. TMDB is sent titles, directors, years and IMDb IDs, MangaUpdates titles, and Open Library ISBNs,
+titles and authors. Each is asked about on its own. Folder names are used to compare, and never sent.
 
 **The key.** TMDB wants one with every request. Official builds are made with Veta's, from
 `VETA_TMDB_KEY` when it's compiled, so it isn't in the source. It can still be dug out of the app,
@@ -150,6 +174,10 @@ notice, and a new release has a new one.
 reasonable spacing, which is one request a second here, and for answers to be kept. MyAnimeList was
 left out: each person would need their own client ID, and it wants to review apps. AniList rules out
 apps that track what someone has read.
+
+**Open Library** needs no key either. It wants an app to say who it is, answers to be kept, and at
+most one request a second, or three from an app that gives an address to write to. Veta makes do
+with one.
 
 TMDB's terms also want its logo and notice in the app, no fee for the app, and nothing it says given
 to an AI.
@@ -178,14 +206,12 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. Editing several items at once, renaming a value everywhere (the core does it already), changing
-   a property's kind, and merging two items by hand.
-2. Matching books with Open Library, by ISBN where there is one (3 requests a second when the app
-   says who it is).
-3. Audiobooks, albums (opened in Peri) and games. Calibre import.
-4. The Graph tab, and people as records, so one person can be an author, a director and a composer.
+1. Editing several items at once, renaming a value everywhere (the core does it already), and
+   changing a property's kind.
+2. Audiobooks, albums (opened in Peri) and games. Calibre import.
+3. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
-5. The EPUB reader, below. Then comics, PDF and video.
+4. The EPUB reader, below. Then comics, PDF and video.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading
 positions will belong to the file, since copies differ, and be stored with the text around them so

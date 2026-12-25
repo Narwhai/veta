@@ -193,6 +193,9 @@ pub mod id {
     pub const CREATOR: &str = "creator";
     pub const CHAPTER: &str = "chapter";
     pub const PAGES: &str = "pages";
+    /// The year a book first came out, in whatever language that was.
+    pub const FIRST_PUBLISHED: &str = "first_published";
+    pub const SUBJECT: &str = "subject";
     /// How many episodes or volumes a series has here.
     pub const PARTS: &str = "parts";
     pub const PARTS_FINISHED: &str = "parts_finished";
@@ -217,10 +220,10 @@ fn builtins() -> Vec<Property> {
     const PAPER: &[ItemType] = &[Book, Document, Comic, Volume];
     // In the order pages and pickers list them: what it is, what someone thinks of it, then what
     // was measured.
-    let table: [(&str, &str, Kind, Origin, &[ItemType]); 49] = [
+    let table: [(&str, &str, Kind, Origin, &[ItemType]); 51] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
         (id::ENGLISH_TITLE, "English title", Text, Builtin, FILM),
-        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Movie, Show, Episode, Comic]),
+        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Book, Movie, Show, Episode, Comic]),
         (id::AUTHOR, "Author", List, Builtin, PAPER),
         (id::ARTIST, "Artist", List, Builtin, &[Comic, Volume]),
         (id::TRANSLATOR, "Translator", List, Builtin, PAPER),
@@ -236,10 +239,12 @@ fn builtins() -> Vec<Property> {
         (id::SEASON, "Season", Number, Builtin, &[Episode]),
         (id::EPISODE, "Episode", Number, Builtin, &[Episode]),
         (id::YEAR, "Year", Number, Builtin, &[]),
+        (id::FIRST_PUBLISHED, "First published", Number, Builtin, &[Book]),
         (id::PUBLISHED, "Date published", Date, Builtin, PAPER),
         (id::RELEASED, "Release date", Date, Builtin, FILM),
         (id::PUBLISHER, "Publisher", Text, Builtin, PAPER),
         (id::GENRE, "Genre", List, Builtin, &[]),
+        (id::SUBJECT, "Subject", List, Builtin, &[Book, Document]),
         (id::COUNTRY, "Country", List, Builtin, &[Movie, Show, Episode, Comic]),
         (id::LANGUAGE, "Language", List, Builtin, &[]),
         (id::STUDIO, "Studio", List, Builtin, FILM),
@@ -252,7 +257,7 @@ fn builtins() -> Vec<Property> {
         (id::ISBN, "ISBN", List, Builtin, PAPER),
         (id::IMDB, "IMDb ID", Text, Builtin, FILM),
         (id::TMDB, "TMDB ID", Text, Computed, &[Movie, Show]),
-        (id::MATCH, "Online match", Text, Computed, &[Movie, Show, Comic]),
+        (id::MATCH, "Online match", Text, Computed, &[Book, Movie, Show, Comic]),
         (id::TYPE, "Type", Text, Computed, &[]),
         (id::PARTS, "Parts", Number, Computed, &[Show, Comic]),
         (id::PARTS_FINISHED, "Parts finished", Number, Computed, &[Show, Comic]),

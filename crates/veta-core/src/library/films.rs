@@ -247,7 +247,8 @@ impl Lookup {
             directors: people.cloned().collect(),
             places: item.files.iter().flat_map(near).collect(),
             imdb: first(id::IMDB),
-            known: first(id::TMDB).and_then(|id| id.parse().ok()).filter(|_| !is_comic),
+            known: first(id::TMDB).and_then(|id| id.parse().ok()).filter(|_| item.item_type == ItemType::Movie),
+            isbns: item.value(id::ISBN).texts().to_vec(),
             ..Lookup::empty(item.id, item.item_type)
         }
     }

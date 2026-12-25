@@ -7,7 +7,8 @@ use serde_json::Value as Json;
 
 use super::Trouble;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+/// Open Library can take ten for a question about many books.
+const TIMEOUT: Duration = Duration::from_secs(40);
 /// How often a request that was told to wait is tried again.
 const TRIES: u32 = 4;
 const LARGEST: u64 = 8 * 1024 * 1024;

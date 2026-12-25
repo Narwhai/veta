@@ -4,6 +4,7 @@ mod editor;
 pub mod films;
 pub mod home;
 mod keys;
+mod merging;
 pub mod series;
 
 use std::cell::RefCell;
@@ -18,7 +19,7 @@ use veta_core::item::{Item, ItemId};
 use veta_core::property::{ItemType, Property, PropertyId};
 use veta_core::query::{Evaluated, Layout, Sort, View, ViewId, evaluate};
 use veta_core::scan::{self, Found, Stage};
-use veta_core::{Library, RootId};
+use veta_core::{Library, Merged, RootId};
 
 use crate::art::Art;
 use crate::files;
@@ -27,6 +28,7 @@ use crate::prefs::{CARD_SIZE, CARD_SIZES, Prefs};
 
 pub use editor::{Cell, Editor};
 pub use keys::on_key;
+pub use merging::Merger;
 
 /// How long after the last change a view is saved. Dragging a slider or typing a filter changes
 /// it many times a second.
@@ -128,9 +130,16 @@ enum Message {
 /// Something to say at the bottom of the window.
 pub struct Notice {
     pub text: String,
-    /// A deleted view with where it was. The notice goes by itself.
-    pub undo: Option<(View, usize)>,
+    /// The notice goes by itself.
+    pub undo: Option<Undo>,
     since: Instant,
+}
+
+/// What a notice can take back.
+pub enum Undo {
+    /// A deleted view, with where it was.
+    View(Box<View>, usize),
+    Merge(Box<Merged>),
 }
 
 pub struct App {
@@ -162,9 +171,12 @@ pub struct App {
     pub home: home::Home,
     /// What comes next in the series that's open.
     pub next_part: Option<ItemId>,
+    /// Whether something else looks like what's open.
+    pub has_copies: bool,
     /// Seasons that aren't folded or open as they would be, by their series.
     toggled_seasons: Vec<(ItemId, usize)>,
     pub search: TextEdit,
+    pub merger: Option<Merger>,
     /// What the active view lists, and how many items each view has without a search.
     pub shown: Evaluated,
     pub counts: Vec<usize>,
@@ -226,8 +238,10 @@ impl App {
             history: Vec::new(),
             home: home::Home::new(),
             next_part: None,
+            has_copies: false,
             toggled_seasons: Vec::new(),
             search: TextEdit::new(""),
+            merger: None,
             shown: Evaluated::default(),
             counts: Vec::new(),
             rows: Vec::new(),
@@ -504,11 +518,22 @@ impl App {
             self.active -= 1;
         }
         let text = format!("Deleted the view “{}”.", view.name);
-        self.notice = Some(Notice { text, undo: Some((view, at)), since: Instant::now() });
+        self.notice = Some(Notice { text, undo: Some(Undo::View(Box::new(view), at)), since: Instant::now() });
     }
 
-    pub fn undo_delete(&mut self, tx: &mut Tx) {
-        let Some((view, at)) = self.notice.take().and_then(|n| n.undo) else { return };
+    /// Takes back what the notice says.
+    pub fn undo(&mut self, tx: &mut Tx) {
+        match self.notice.take().and_then(|n| n.undo) {
+            Some(Undo::View(view, at)) => self.bring_back(*view, at, tx),
+            Some(Undo::Merge(merged)) => {
+                self.keep(|l| l.unmerge(&merged));
+                self.library_changed();
+            }
+            None => {}
+        }
+    }
+
+    fn bring_back(&mut self, view: View, at: usize, tx: &mut Tx) {
         let at = at.min(self.views.len());
         self.views.insert(at, view.clone());
         self.counts.insert(at, 0);
@@ -540,6 +565,8 @@ impl App {
             self.history.clear();
             self.editor = None;
         }
+        let library = &self.library;
+        self.history.retain(|page| !matches!(page, Page::Item(id) if library.item(*id).is_none()));
         self.home.update(&self.library);
         self.update_next();
         self.refresh();
@@ -653,7 +680,7 @@ impl App {
     pub fn show_tab(&mut self, tab: Tab, tx: &mut Tx) {
         self.close_panel();
         self.close_editor();
-        self.films.finder = None;
+        self.stop_finding();
         self.history.clear();
         self.page = match tab {
             Tab::Home => Page::Home,
@@ -677,10 +704,16 @@ impl App {
         }
     }
 
+    /// Puts away the searches on an item's page.
+    fn stop_finding(&mut self) {
+        self.films.finder = None;
+        self.merger = None;
+    }
+
     fn go_to(&mut self, page: Page) {
         self.close_panel();
         self.close_editor();
-        self.films.finder = None;
+        self.stop_finding();
         if page != self.page {
             let left = std::mem::replace(&mut self.page, page);
             if left != Page::View {
@@ -703,7 +736,7 @@ impl App {
     pub fn go_back(&mut self, tx: &mut Tx) {
         self.close_panel();
         self.close_editor();
-        self.films.finder = None;
+        self.stop_finding();
         self.page = self.history.pop().unwrap_or(Page::View);
         self.update_next();
         self.restore_scroll(tx);

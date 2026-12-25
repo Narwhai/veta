@@ -14,7 +14,7 @@ use crate::item::Metadata;
 use crate::property::{ItemType, id};
 
 /// Raised whenever reading gives something new for the same file, so scans read them all again.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// `.ts` is left out: far more of them are TypeScript than video.
 const VIDEOS: [&str; 7] = ["mkv", "mp4", "m4v", "mov", "avi", "webm", "m2ts"];
@@ -144,6 +144,97 @@ fn isbn(identifier: &str) -> Option<String> {
     thirteen.iter().map(|&d| char::from_digit(d, 10)).collect()
 }
 
+/// The people in a list of names, each given name first: "Mano, M. Morris; Ciletti, Michael",
+/// "A B, C D and E F", "Kitamura,Katie".
+fn names(said: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let separate = said.replace(" and ", ";").replace(" & ", ";").replace(" with ", ";").replace(" . ", ". ");
+    for piece in separate.split(';') {
+        let is_year = |p: &str| p.chars().all(|c| c.is_ascii_digit() || "-–? ".contains(c));
+        let is_suffix =
+            |p: &str| ["jr", "jr.", "sr", "sr.", "ii", "iii", "phd", "ph.d."].contains(&p.to_lowercase().as_str());
+        let is_company = |p: &str| ["inc", "inc.", "ltd", "ltd.", "llc"].contains(&p.to_lowercase().as_str());
+        let parts: Vec<&str> =
+            piece.split(',').map(str::trim).filter(|p| !p.is_empty() && !is_year(p) && !is_suffix(p)).collect();
+        let is_full = |p: &str| p.split_whitespace().count() > 1;
+        match parts[..] {
+            [name, end] if is_company(end) => out.push(format!("{name}, {end}")),
+            // "Lynch, David K."
+            [last, first] if !is_full(last) => out.push(format!("{first} {last}")),
+            _ => out.extend(parts.into_iter().map(str::to_owned)),
+        }
+    }
+    for name in &mut out {
+        // "hiromi kawakami". One word is how someone signs: "bell hooks" is the exception.
+        if name.contains(' ') && !name.chars().any(char::is_uppercase) {
+            let capital = |w: &str| {
+                let mut chars = w.chars();
+                chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+            };
+            *name = name.split_whitespace().map(capital).collect::<Vec<_>>().join(" ");
+        }
+    }
+    out
+}
+
+/// A description's text without its HTML. Blocks end their line.
+pub(crate) fn plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else {
+            rest = &rest[open..];
+            break;
+        };
+        let tag = rest[open + 1..open + close].trim_start_matches('/').to_lowercase();
+        let name: String = tag.chars().take_while(char::is_ascii_alphanumeric).collect();
+        if matches!(name.as_str(), "p" | "br" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "blockquote" | "tr") {
+            out.push('\n');
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    let out = entities(&out);
+    let lines = out.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty());
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Text with its HTML entities as what they stand for: "&#8212;", "&#x27;", "&amp;".
+fn entities(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest.find(';').filter(|end| *end <= 9);
+        let known = end.and_then(|end| {
+            let name = &rest[1..end];
+            let number = name.strip_prefix('#').and_then(|n| match n.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => n.parse().ok(),
+            });
+            let named = [("nbsp", ' '), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("amp", '&')];
+            number.and_then(char::from_u32).or_else(|| named.iter().find(|(n, _)| *n == name).map(|(_, c)| *c))
+        });
+        match (end, known) {
+            (Some(end), Some(c)) => {
+                out.push(if c == '\u{a0}' { ' ' } else { c });
+                rest = &rest[end + 1..];
+            }
+            _ => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    // Some were read as Windows text before they were made entities.
+    let mistaken =
+        [("â€™", "’"), ("â€˜", "‘"), ("â€œ", "“"), ("â€\u{9d}", "”"), ("â€“", "–"), ("â€”", "—"), ("â€¦", "…")];
+    mistaken.iter().fold(out, |text, (wrong, right)| text.replace(wrong, right))
+}
+
 /// Letters and digits only, lowercased, so punctuation and spacing don't tell titles apart.
 pub(crate) fn letters(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
@@ -159,5 +250,34 @@ fn push(meta: &mut Metadata, id: &str, value: impl Into<String>) {
     let values = meta.entry(id.into()).or_default();
     if !values.iter().any(|v| v == value) {
         values.push(value.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entities_are_read_whichever_way_they_are_written() {
+        let text =
+            "woman&#8212;Se-yeon&#x2019;s A&amp;B &nbsp;today&#226;&#8364;&#8482;s R&D; <b>&unknown;</b>\n&#10;\nEnd";
+        assert_eq!(plain_text(text), "woman—Se-yeon’s A&B today’s R&D; &unknown;\nEnd");
+    }
+
+    #[test]
+    fn names_are_written_one_way() {
+        for (said, want) in [
+            ("Kitamura,Katie", &["Katie Kitamura"][..]),
+            ("Tchaikovsky, Adrian", &["Adrian Tchaikovsky"]),
+            ("Sayaka Murata;", &["Sayaka Murata"]),
+            ("hiromi kawakami", &["Hiromi Kawakami"]),
+            ("Sam Bett and David Boyd", &["Sam Bett", "David Boyd"]),
+            ("Alexander V . Pantsov", &["Alexander V. Pantsov"]),
+            ("Plato", &["Plato"]),
+            ("Workman Publishing, Inc.", &["Workman Publishing, Inc."]),
+            ("Ursula K. Le Guin", &["Ursula K. Le Guin"]),
+        ] {
+            assert_eq!(names(said), want, "{said}");
+        }
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use clap::{Parser, Subcommand};
 use veta_core::item::{Item, ItemId, Source};
-use veta_core::online::{self, Answer, Film, MangaUpdates, Match, Online, Role, Tmdb, Work};
+use veta_core::online::{self, Answer, Film, MangaUpdates, Match, Online, OpenLibrary, Role, Tmdb, Work};
 use veta_core::property::{ItemType, PropertyId, id};
 use veta_core::query::{Direction, GroupBy, Sort, View, evaluate};
 use veta_core::value::Value;
@@ -55,9 +55,9 @@ enum Command {
     Set { item: String, property: String, values: Vec<String> },
     /// Go back to what an item's files say
     Reset { item: String, property: String },
-    /// Look movies and shows up on TMDB, and comics on MangaUpdates
+    /// Look movies and shows up on TMDB, comics on MangaUpdates, and books on Open Library
     Match {
-        /// Without one, only comics are looked up
+        /// Without one, films and shows are left out
         #[arg(long, env = "VETA_TMDB_KEY", hide_env_values = true)]
         key: Option<String>,
         /// Ask again about the ones that weren't matched
@@ -66,6 +66,8 @@ enum Command {
     },
     /// Say how many items of each type have each property
     Coverage,
+    /// List what looks like two copies of the same thing
+    Copies,
 }
 
 fn item_type(s: &str) -> std::result::Result<ItemType, String> {
@@ -135,6 +137,15 @@ fn run(library: &mut Library, command: Command, out: &mut impl Write) -> Result<
         }
         Command::Match { key, again } => look_up(library, key.as_deref(), again, out),
         Command::Coverage => coverage(library, out),
+        Command::Copies => {
+            for item in library.items() {
+                for other in library.look_alikes(item).into_iter().filter(|o| o.id > item.id) {
+                    let kinds = (item.item_type.label(), other.item_type.label());
+                    writeln!(out, "{}  [{}]  =  {}  [{}]", item.title(), kinds.0, other.title(), kinds.1)?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -190,7 +201,8 @@ fn look_up(library: &mut Library, key: Option<&str>, again: bool, out: &mut impl
     }
     let start = std::time::Instant::now();
     let answers = Mutex::new(Vec::new());
-    let online = Online { tmdb: key.map(Tmdb::new), manga: Some(MangaUpdates::default()) };
+    let online =
+        Online { tmdb: key.map(Tmdb::new), manga: Some(MangaUpdates::default()), books: Some(OpenLibrary::default()) };
     let due: Vec<_> = library.due()?.into_iter().filter(|l| online.knows(l.kind)).collect();
     let total = due.len();
     let ended = online::look_up_all(&online, due, |lookup, answer| {
@@ -203,7 +215,7 @@ fn look_up(library: &mut Library, key: Option<&str>, again: bool, out: &mut impl
     let answers = answers.into_inner().unwrap_or_else(|e| e.into_inner());
     library.answer(&answers)?;
     let named = |f: &Film| {
-        let maker = if f.work == Work::Comic { Role::Author } else { Role::Director };
+        let maker = if matches!(f.work, Work::Comic | Work::Book) { Role::Author } else { Role::Director };
         let director: Vec<&str> = f.people(maker).collect();
         let year = f.year().map(|y| y.to_string()).unwrap_or_default();
         let size = f.minutes.map(|m| format!("{m} min")).or_else(|| Some(format!("{} parts", f.total()?)));
@@ -263,8 +275,7 @@ fn show(library: &Library, item: &Item, out: &mut impl Write) -> Result<()> {
         let from = match item.source(property.id.as_str()) {
             Some(Source::Edit) => "  (edited)",
             Some(Source::Name) => "  (from its name)",
-            Some(Source::Online) if item.item_type.is_read() => "  (from MangaUpdates)",
-            Some(Source::Online) => "  (from TMDB)",
+            Some(Source::Online) => "  (online)",
             _ => "",
         };
         if !value.is_none() || from == "  (edited)" {

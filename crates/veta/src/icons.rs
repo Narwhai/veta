@@ -78,6 +78,7 @@ line_icon!(
     "M4 19.5 V15 H8.5"
 );
 line_icon!(SPLIT, "v-split", "M12 20 V13 L5 6", "M12 13 L19 6", "M5 11 V6 H10", "M14 6 H19 V11");
+line_icon!(MERGE, "v-merge", "M12 4 V11 L5 19", "M12 11 L19 19", "M8.5 7.5 L12 4 L15.5 7.5");
 line_icon!(ALERT, "v-alert", "M12 4 L21 19.5 H3 Z", "M12 10 V14.5", "M12 17 V17.1");
 line_icon!(HOUSE, "v-house", "M4 10.5 L12 4 L20 10.5", "M6 9 V19.5 H10 V14.5 H14 V19.5 H18 V9");
 line_icon!(LIBRARY, "v-library", "M5 4.5 V19.5", "M9.5 8 V19.5", "M14 5 V19.5", "M17 5.5 L21 19");

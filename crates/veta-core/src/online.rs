@@ -1,10 +1,11 @@
-//! What online sources say about things in the library: films and shows, from TMDB, and manga, from
-//! MangaUpdates.
+//! What online sources say about things in the library: films and shows, from TMDB, manga, from
+//! MangaUpdates, and books, from Open Library.
 //!
 //! Looking something up sends its title, director, year and IMDb ID, so nothing here runs unless the app was told it
 //! may. TMDB's terms let what it says be kept for six months, so it's fetched again before then
 //! and thrown away after; see [`KEEP`].
 
+pub(crate) mod books;
 mod host;
 mod manga;
 mod matching;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::item::{ItemId, Metadata};
 use crate::property::{ItemType, id};
 
+pub use books::OpenLibrary;
 pub use manga::MangaUpdates;
 pub use shows::{Aired, Place, Season};
 pub use tmdb::{Size, Tmdb};
@@ -55,6 +57,7 @@ pub(crate) const RETRY: i64 = 30 * DAY;
 pub struct Online {
     pub tmdb: Option<Tmdb>,
     pub manga: Option<MangaUpdates>,
+    pub books: Option<OpenLibrary>,
 }
 
 impl Online {
@@ -63,26 +66,31 @@ impl Online {
         match Work::of(item_type) {
             Some(Work::Film | Work::Show) => self.tmdb.is_some(),
             Some(Work::Comic) => self.manga.is_some(),
+            Some(Work::Book) => self.books.is_some(),
             None => false,
         }
     }
 
     /// Titles to choose from for what a person typed: one, one with its year, or a link to its page.
     pub fn find(&self, typed: &str, item_type: ItemType) -> Result<Vec<Film>, Trouble> {
-        match (Work::of(item_type), &self.tmdb, &self.manga) {
-            (Some(Work::Comic), _, Some(manga)) => manga.find(typed),
-            (Some(Work::Film | Work::Show), Some(tmdb), _) => tmdb.find(typed, item_type),
-            _ => Ok(Vec::new()),
-        }
+        let found = match Work::of(item_type) {
+            Some(Work::Comic) => self.manga.as_ref().map(|manga| manga.find(typed)),
+            Some(Work::Book) => self.books.as_ref().map(|books| books.find(typed)),
+            Some(Work::Film | Work::Show) => self.tmdb.as_ref().map(|tmdb| tmdb.find(typed, item_type)),
+            None => None,
+        };
+        found.unwrap_or(Ok(Vec::new()))
     }
 
     /// A picture's bytes, or `None` when it's gone or its source is turned off.
     pub fn picture(&self, path: &str, size: Size) -> Result<Option<Option<Vec<u8>>>, Trouble> {
-        match (path.contains("://"), &self.tmdb, &self.manga) {
-            (true, _, Some(manga)) => manga.picture(path).map(Some),
-            (false, Some(tmdb), _) => tmdb.picture(path, size).map(Some),
-            _ => Ok(None),
-        }
+        let books = self.books.as_ref().filter(|books| books.has(path));
+        let picture = match (path.contains("://"), books) {
+            (true, Some(books)) => Some(books.picture(path)),
+            (true, None) => self.manga.as_ref().map(|manga| manga.picture(path)),
+            (false, _) => self.tmdb.as_ref().map(|tmdb| tmdb.picture(path, size)),
+        };
+        picture.transpose()
     }
 }
 
@@ -94,6 +102,32 @@ pub enum Work {
     Film,
     Show,
     Comic,
+    Book,
+}
+
+/// Who can be asked, each only once someone says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Tmdb,
+    MangaUpdates,
+    OpenLibrary,
+}
+
+impl Service {
+    pub const ALL: [Service; 3] = [Service::Tmdb, Service::MangaUpdates, Service::OpenLibrary];
+
+    /// Who knows things of this type, if anyone does.
+    pub fn of(item_type: ItemType) -> Option<Service> {
+        Work::of(item_type).map(Work::service)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Tmdb => "TMDB",
+            Service::MangaUpdates => "MangaUpdates",
+            Service::OpenLibrary => "Open Library",
+        }
+    }
 }
 
 impl Work {
@@ -102,16 +136,22 @@ impl Work {
             ItemType::Movie => Some(Work::Film),
             ItemType::Show => Some(Work::Show),
             ItemType::Comic => Some(Work::Comic),
+            ItemType::Book => Some(Work::Book),
             _ => None,
         }
     }
 
-    /// Who describes it.
-    pub fn source(self) -> &'static str {
+    /// Who knows about it.
+    pub fn service(self) -> Service {
         match self {
-            Work::Film | Work::Show => "TMDB",
-            Work::Comic => "MangaUpdates",
+            Work::Film | Work::Show => Service::Tmdb,
+            Work::Comic => Service::MangaUpdates,
+            Work::Book => Service::OpenLibrary,
         }
+    }
+
+    pub fn source(self) -> &'static str {
+        self.service().name()
     }
 
     /// As the cache stores it.
@@ -120,6 +160,7 @@ impl Work {
             Work::Film => "film",
             Work::Show => "show",
             Work::Comic => "comic",
+            Work::Book => "book",
         }
     }
 }
@@ -149,7 +190,8 @@ impl Titles {
     }
 }
 
-/// A film or a show as TMDB describes it, or a comic as MangaUpdates does.
+/// A film or a show as TMDB describes it, a comic as MangaUpdates does, or a book as Open Library
+/// does. A book's number is its edition's, and it's `released` when the work first was.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Film {
     pub id: u64,
@@ -163,6 +205,11 @@ pub struct Film {
     pub minutes: Option<u32>,
     pub overview: String,
     pub genres: Vec<String>,
+    /// What a book is about.
+    #[serde(default)]
+    pub subjects: Vec<String>,
+    #[serde(default)]
+    pub edition: Option<Edition>,
     pub languages: Vec<String>,
     pub countries: Vec<String>,
     pub studios: Vec<String>,
@@ -184,6 +231,16 @@ pub struct Film {
     pub seasons: Vec<Season>,
 }
 
+/// One edition of a book. Only what someone has is worth anything about it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edition {
+    pub isbns: Vec<String>,
+    pub publisher: Option<String>,
+    /// As it's written: "May 26, 2020", "2019".
+    pub published: Option<String>,
+    pub pages: Option<u32>,
+}
+
 /// Someone's part in a film. The number is theirs across TMDB, so it tells namesakes apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Credit {
@@ -201,7 +258,7 @@ pub enum Role {
     /// Of a show.
     Creator,
     Director,
-    /// Of a comic. Their numbers are MangaUpdates', not TMDB's.
+    /// Of a book or a comic. Their numbers are Open Library's and MangaUpdates', not TMDB's.
     Author,
     Artist,
     Writer,
@@ -251,6 +308,38 @@ impl Film {
             Titles::Latin if !self.original_title.chars().all(is_latin) => &self.title,
             Titles::Latin | Titles::Original => &self.original_title,
         }
+    }
+
+    /// As a book's values, where its files leave something out. What's an edition's is only taken
+    /// when that's the one someone has, by its ISBN.
+    pub(crate) fn book(&self, isbns: &[String]) -> Metadata {
+        let mut out = Metadata::new();
+        let mut set = |id: &str, values: Vec<String>| {
+            if !values.is_empty() {
+                out.insert(id.into(), values);
+            }
+        };
+        set(id::TITLE, vec![self.title.clone()]);
+        if self.original_title != self.title {
+            set(id::ORIGINAL_TITLE, vec![self.original_title.clone()]);
+        }
+        set(id::AUTHOR, self.people(Role::Author).map(str::to_owned).collect());
+        set(id::FIRST_PUBLISHED, self.year().map(|y| y.to_string()).into_iter().collect());
+        set(id::SUBJECT, self.subjects.clone());
+        if !self.overview.is_empty() {
+            set(id::DESCRIPTION, vec![self.overview.clone()]);
+        }
+        let own = self.edition.as_ref().filter(|e| e.isbns.iter().any(|n| isbns.contains(n)));
+        if let Some(edition) = own {
+            set(id::PUBLISHER, edition.publisher.clone().into_iter().collect());
+            set(id::PAGES, edition.pages.filter(|n| *n > 0).map(|n| n.to_string()).into_iter().collect());
+            let year = edition
+                .published
+                .as_deref()
+                .and_then(|p| p.split(|c: char| !c.is_ascii_digit()).find(|w| w.len() == 4).map(str::to_owned));
+            set(id::PUBLISHED, year.into_iter().collect());
+        }
+        out
     }
 
     /// As an item's values.
@@ -370,6 +459,8 @@ pub struct Lookup {
     pub episodes: Vec<Place>,
     /// The highest volume of a comic that's here.
     pub last_volume: Option<u32>,
+    /// A book's.
+    pub isbns: Vec<String>,
 }
 
 impl Lookup {
@@ -386,6 +477,7 @@ impl Lookup {
             known: None,
             episodes: Vec::new(),
             last_volume: None,
+            isbns: Vec::new(),
         }
     }
 
@@ -395,7 +487,16 @@ impl Lookup {
         let imdb = self.imdb.clone().unwrap_or_default();
         let known = self.known.map(|id| id.to_string()).unwrap_or_default();
         // Better matching finds more, so that's a new question too.
-        [matching::VERSION.to_string(), self.title.clone(), year, self.directors.join(","), imdb, known].join("|")
+        [
+            matching::VERSION.to_string(),
+            self.title.clone(),
+            year,
+            self.directors.join(","),
+            self.isbns.join(","),
+            imdb,
+            known,
+        ]
+        .join("|")
     }
 }
 
@@ -405,6 +506,7 @@ pub fn look_up(online: &Online, item: &Lookup) -> Result<Answer, Trouble> {
         (Some(Work::Film), Some(tmdb), _) => matching::look_up(tmdb, item),
         (Some(Work::Show), Some(tmdb), _) => shows::look_up(tmdb, item),
         (Some(Work::Comic), _, Some(manga)) => manga::look_up(manga, item),
+        // Books are looked up many at once.
         _ => Err(Trouble::Away("Looking this up is turned off.".into())),
     }
 }
@@ -423,14 +525,20 @@ pub fn look_up_all(
     items: Vec<Lookup>,
     heard: impl Fn(Lookup, Answer) -> bool + Sync,
 ) -> Result<(), Trouble> {
-    let known = items.into_iter().filter(|i| online.knows(i.kind));
-    let (comics, films): (Vec<Lookup>, Vec<Lookup>) = known.partition(|i| i.kind == ItemType::Comic);
-    // One that's away doesn't keep the other from going on.
-    let (films, comics) = std::thread::scope(|scope| {
+    let known: Vec<Lookup> = items.into_iter().filter(|i| online.knows(i.kind)).collect();
+    let (books, others): (Vec<Lookup>, Vec<Lookup>) = known.into_iter().partition(|i| i.kind == ItemType::Book);
+    let (comics, films): (Vec<Lookup>, Vec<Lookup>) = others.into_iter().partition(|i| i.kind == ItemType::Comic);
+    // One that's away doesn't keep the others from going on.
+    let ended = std::thread::scope(|scope| {
         let comics = scope.spawn(|| look_up_with(1, online, comics, &heard));
-        (look_up_with(WORKERS, online, films, &heard), comics.join().unwrap_or(Ok(())))
+        let books = scope.spawn(|| match &online.books {
+            Some(library) if !books.is_empty() => books::look_up_all(library, books, &heard),
+            _ => Ok(()),
+        });
+        let films = look_up_with(WORKERS, online, films, &heard);
+        [films, comics.join().unwrap_or(Ok(())), books.join().unwrap_or(Ok(()))]
     });
-    films.and(comics)
+    ended.into_iter().collect()
 }
 
 fn look_up_with(
@@ -521,7 +629,7 @@ mod tests {
             ("/movie/13", 200, film(13)),
             ("/movie/14", 401, "{}".into()),
         ]);
-        let online = Online { tmdb: Some(server.client("k")), manga: None };
+        let online = Online { tmdb: Some(server.client("k")), manga: None, books: None };
         let answered = |ids: &[u64]| {
             let heard = Mutex::new(Vec::new());
             let ended = look_up_all(&online, ids.iter().copied().map(item).collect(), |lookup, _| {

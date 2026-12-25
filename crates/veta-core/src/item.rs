@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::online::{Film, Match, Titles, Work};
+use crate::online::{Film, Match, Titles, Work, books};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
 use crate::value::{PartialDate, Value, natural, text_key};
@@ -153,13 +153,38 @@ impl Item {
         parts.files.sort_by_key(|(f, _, _)| (f.missing_since.is_some(), f.id));
         let files: Vec<File> = parts.files.iter().map(|(f, _, _)| f.clone()).collect();
         let computed = computed(&files, &parts);
-        let online = parts.episode.take().or_else(|| Some(parts.matched.film()?.metadata(parts.titles)));
-        let online = online.iter().map(|meta| (Source::Online, meta));
+        let film = parts.matched.film().cloned();
+        let book = film.as_ref().filter(|f| f.work == Work::Book);
+        // What a book's files say is about that very edition, so Open Library only fills it in.
+        // Their genres are the exception: those are mostly a shop's codes.
+        let numbers = parts.files.iter().flat_map(|(_, said, name)| [said.get(id::ISBN), name.get(id::ISBN)]);
+        let isbns: Vec<String> = numbers.flatten().flatten().cloned().collect();
+        let filling = book.map(|b| b.book(&isbns));
+        let online = match book {
+            Some(book) => {
+                let said = |id: &str| parts.files.iter().find_map(|(_, said, _)| said.get(id));
+                let mut out = Metadata::new();
+                if let Some(title) = said(id::TITLE).and_then(|t| books::tidied(t.first()?, book)) {
+                    out.insert(id::TITLE.into(), vec![title]);
+                }
+                let own = said(id::GENRE).map(|g| books::genres(g)).unwrap_or_default();
+                let known = |genres: &Vec<String>| !genres.is_empty() && genres[..] != ["Fiction"];
+                let genres = [&book.genres, &own].into_iter().find(|g| known(g)).unwrap_or(&book.genres);
+                if !genres.is_empty() {
+                    out.insert(id::GENRE.into(), genres.clone());
+                }
+                Some(out)
+            }
+            None => parts.episode.take().or_else(|| Some(film.as_ref()?.metadata(parts.titles))),
+        };
+        let (online, filling) = (online.iter(), filling.iter());
+        let online = online.map(|meta| (Source::Online, meta));
+        let filling = filling.map(|meta| (Source::Online, meta));
         let series_name = parts.item_type.series().and_then(|_| parts.first(id::SERIES)).map(str::to_owned);
         let said = parts.files.iter().map(|(_, meta, _)| (Source::File, meta));
         let named = parts.files.iter().map(|(_, _, name)| (Source::Name, name));
         let mut values: HashMap<PropertyId, (Source, Value)> = HashMap::new();
-        for (source, meta) in online.chain(said).chain(named).chain([
+        for (source, meta) in online.chain(said).chain(filling).chain(named).chain([
             (Source::Parts, &parts.said),
             (Source::Computed, &parts.counted),
             (Source::Computed, &computed),
@@ -183,6 +208,16 @@ impl Item {
         // A book has a publication date and a movie a year; either answers for the other's.
         if let Some((source, Value::Date(d))) = values.get(id::PUBLISHED).cloned() {
             values.entry(id::YEAR.into()).or_insert((source, Value::Number(f64::from(d.year()))));
+        }
+        // One that says nothing of its year is at least from when it first came out, which can't be
+        // after this one did.
+        if let Some(first) = values.get(id::FIRST_PUBLISHED).cloned() {
+            let year = values.entry(id::YEAR.into()).or_insert_with(|| first.clone()).clone();
+            if let ((_, Value::Number(year)), (Source::Online, Value::Number(first))) = (year, first)
+                && first > year
+            {
+                values.remove(id::FIRST_PUBLISHED);
+            }
         }
         let edited = parts.edits.into_iter().map(|(id, _)| id).collect();
         Item {

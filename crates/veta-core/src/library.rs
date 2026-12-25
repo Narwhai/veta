@@ -24,7 +24,7 @@ use crate::online::Titles;
 use crate::property::{Catalog, ItemType, Origin, Property, PropertyId, id};
 use crate::query::{View, ViewId};
 use crate::scan::{Fingerprint, Known, Stamp};
-use crate::value::{Kind, text_key};
+use crate::value::{Kind, Value, text_key};
 
 pub use apply::Report;
 pub use artwork::Artwork;
@@ -48,6 +48,22 @@ impl Root {
     pub fn is_reachable(&self) -> bool {
         self.path.is_dir()
     }
+}
+
+/// Two items made one, and what it takes to undo that.
+#[derive(Clone, Debug)]
+pub struct Merged {
+    pub into: ItemId,
+    from: ItemId,
+    item_type: ItemType,
+    added: i64,
+    parent: Option<ItemId>,
+    files: Vec<FileId>,
+    /// What was typed on the one that went, and whether the other took it.
+    edits: Vec<(String, String, bool)>,
+    matched: Option<(Option<i64>, bool, bool)>,
+    openings: Vec<i64>,
+    children: Vec<String>,
 }
 
 pub struct Library {
@@ -472,19 +488,126 @@ impl Library {
         self.regather(item)
     }
 
-    /// Makes two items one, with the files of both. What's typed on `into` wins.
-    pub fn merge(&mut self, into: ItemId, from: ItemId) -> Result<()> {
-        if into == from || self.item(into).is_none() || self.item(from).is_none() {
+    /// Whether one item can be a second copy of another: the same sort of thing, and whole.
+    pub fn could_merge(&self, one: &Item, other: &Item) -> bool {
+        use ItemType::{Book, Document, Movie, Video};
+        let types = (one.item_type, other.item_type);
+        let alike = types.0 == types.1
+            || matches!(types, (Book, Document) | (Document, Book) | (Movie, Video) | (Video, Movie));
+        // An episode or a volume is only told from the others by its place in its series.
+        one.id != other.id && alike && one.item_type.series().is_none()
+    }
+
+    /// The items that look like another copy of this one: matched with the same thing, or with the
+    /// same title before its subtitle and nothing known that tells them apart.
+    pub fn look_alikes(&self, item: &Item) -> Vec<&Item> {
+        let key = |i: &Item| text_key(&crate::online::books::main_title(i.title())).replace(' ', "");
+        let people = |i: &Item| {
+            [id::AUTHOR, id::DIRECTOR]
+                .map(|p| i.value(p).texts().iter().map(|n| text_key(n)).collect::<Vec<_>>())
+                .concat()
+        };
+        let (own, own_people) = (key(item), people(item));
+        let year = |i: &Item| match i.value(id::YEAR) {
+            Value::Number(year) if !i.item_type.is_read() => Some(*year),
+            _ => None,
+        };
+        let is_like = |other: &&Item| {
+            if !self.could_merge(item, other) {
+                return false;
+            }
+            if let (Some(a), Some(b)) = (item.film(), other.film()) {
+                return a.work == b.work && (a.id == b.id || a.page.is_some() && a.page == b.page);
+            }
+            let theirs = people(other);
+            let agrees = own_people.is_empty() || theirs.is_empty() || theirs.iter().any(|p| own_people.contains(p));
+            let same_year = year(item).zip(year(other)).is_none_or(|(a, b)| a == b);
+            !own.is_empty() && own == key(other) && agrees && same_year
+        };
+        self.items.iter().filter(is_like).collect()
+    }
+
+    /// Makes two items one, with the files of both. What's typed on `into` wins. No file is touched.
+    pub fn merge(&mut self, into: ItemId, from: ItemId) -> Result<Merged> {
+        let (Some(_), Some(item)) = (self.item(into), self.item(from).filter(|_| into != from)) else {
             return Err("Choose two different items.".into());
-        }
+        };
+        let mut merged = Merged {
+            into,
+            from,
+            item_type: item.item_type,
+            added: item.added,
+            parent: item.parent,
+            files: item.files.iter().map(|f| f.id).collect(),
+            edits: Vec::new(),
+            matched: None,
+            openings: Vec::new(),
+            children: Vec::new(),
+        };
         let ids = params![into.to_string(), from.to_string()];
-        let tx = self.begin()?;
+        let tx = self.db.transaction()?;
+        {
+            let mut read = tx.prepare(
+                "SELECT property, stored, property NOT IN (SELECT property FROM edits WHERE item = ?1) FROM edits WHERE item = ?2",
+            )?;
+            let rows = read.query_map(ids, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            merged.edits = rows.collect::<rusqlite::Result<_>>()?;
+            let mut read = tx.prepare(
+                "SELECT film, chosen, NOT EXISTS (SELECT 1 FROM matches WHERE item = ?1) FROM matches WHERE item = ?2",
+            )?;
+            merged.matched = read.query_row(ids, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let mut read = tx.prepare("SELECT rowid FROM openings WHERE item = ?")?;
+            merged.openings = read.query_map([from.to_string()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let mut read = tx.prepare("SELECT id FROM items WHERE parent = ?")?;
+            merged.children = read.query_map([from.to_string()], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        }
         tx.execute("UPDATE files SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE OR IGNORE edits SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE OR IGNORE matches SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE openings SET item = ?1 WHERE item = ?2", ids)?;
         tx.execute("UPDATE items SET parent = ?1 WHERE parent = ?2", ids)?;
         tx.execute("DELETE FROM items WHERE id = ?2 AND ?1 <> ?2", ids)?;
+        tx.commit()?;
+        self.reload()?;
+        Ok(merged)
+    }
+
+    /// Makes one item two again, as they were. What was typed since stays with the one that was kept.
+    pub fn unmerge(&mut self, merged: &Merged) -> Result<()> {
+        if self.item(merged.into).is_none() || self.item(merged.from).is_some() {
+            return Err("They can't be taken apart any more.".into());
+        }
+        let (into, from) = (merged.into.to_string(), merged.from.to_string());
+        let parent = merged.parent.map(|p| p.to_string());
+        let tx = self.begin()?;
+        tx.execute(
+            "INSERT INTO items(id, type, added, parent) VALUES (?,?,?,(SELECT id FROM items WHERE id = ?))",
+            params![from, merged.item_type.code(), merged.added, parent],
+        )?;
+        for file in &merged.files {
+            tx.execute("UPDATE files SET item = ? WHERE id = ? AND item = ?", params![from, file.0, into])?;
+        }
+        for (property, stored, moved) in &merged.edits {
+            if *moved {
+                tx.execute(
+                    "DELETE FROM edits WHERE item = ? AND property = ? AND stored = ?",
+                    params![into, property, stored],
+                )?;
+            }
+            tx.execute("INSERT INTO edits(item, property, stored) VALUES (?,?,?)", params![from, property, stored])?;
+        }
+        if let Some((film, chosen, moved)) = &merged.matched {
+            if *moved {
+                tx.execute("DELETE FROM matches WHERE item = ? AND film IS ?", params![into, film])?;
+            }
+            tx.execute("INSERT INTO matches(item, film, chosen) VALUES (?,?,?)", params![from, film, chosen])?;
+        }
+        for opening in &merged.openings {
+            tx.execute("UPDATE openings SET item = ? WHERE rowid = ?", params![from, opening])?;
+        }
+        for child in &merged.children {
+            tx.execute("UPDATE items SET parent = ? WHERE id = ?", params![from, child])?;
+        }
         tx.commit()?;
         self.reload()
     }

@@ -297,6 +297,8 @@ pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
         work: Work::Film,
         page: None,
         volumes: None,
+        subjects: Vec::new(),
+        edition: None,
         original_title: either("original_title", "original_name").unwrap_or_else(|| title.clone()),
         released: first_shown(json),
         minutes: json["runtime"].as_u64().filter(|m| *m > 0).and_then(|m| m.try_into().ok()),

@@ -6,7 +6,7 @@ use std::path::Path;
 use rbook::Epub;
 use rbook::epub::metadata::EpubMetadata;
 
-use super::{Failure, isbn, language, push};
+use super::{Failure, isbn, language, names, plain_text, push};
 use crate::item::Metadata;
 use crate::property::id;
 use crate::value::PartialDate;
@@ -24,7 +24,10 @@ pub fn read(path: &Path) -> Result<Metadata, Failure> {
 fn metadata(book: &EpubMetadata<'_>) -> Metadata {
     let mut out = Metadata::new();
     if let Some(title) = book.title() {
-        push(&mut out, id::TITLE, title.value());
+        // "Elder Race (9781250768711)".
+        let title = title.value().trim();
+        let numbered = title.strip_suffix(')').and_then(|t| t.rsplit_once(" (")).filter(|(_, n)| isbn(n).is_some());
+        push(&mut out, id::TITLE, numbered.map_or(title, |(title, _)| title));
     }
     for person in book.creators().chain(book.contributors()) {
         let role = person.main_role().map(|r| r.code().to_lowercase());
@@ -32,8 +35,8 @@ fn metadata(book: &EpubMetadata<'_>) -> Metadata {
         let name = person.value().trim();
         match role.as_deref() {
             _ if name.eq_ignore_ascii_case("unknown") => {}
-            Some("trl") => push(&mut out, id::TRANSLATOR, name),
-            None | Some("aut") if is_creator => push(&mut out, id::AUTHOR, name),
+            Some("trl") => names(name).into_iter().for_each(|n| push(&mut out, id::TRANSLATOR, n)),
+            None | Some("aut") if is_creator => names(name).into_iter().for_each(|n| push(&mut out, id::AUTHOR, n)),
             _ => {}
         }
     }
@@ -51,7 +54,10 @@ fn metadata(book: &EpubMetadata<'_>) -> Metadata {
         push(&mut out, id::LANGUAGE, name);
     }
     for tag in book.tags() {
-        push(&mut out, id::GENRE, tag.value());
+        // "FIC000000 Fiction / General": the trade's own code comes first.
+        let tag = tag.value().trim();
+        let is_code = |c: &str| c.len() == 9 && c.is_ascii() && c[3..].chars().all(|c| c.is_ascii_digit());
+        push(&mut out, id::GENRE, tag.split_once(' ').filter(|(c, _)| is_code(c)).map_or(tag, |(_, rest)| rest));
     }
     for isbn in book.identifiers().filter_map(|i| isbn(i.value())) {
         push(&mut out, id::ISBN, isbn);
@@ -75,39 +81,6 @@ fn series(book: &EpubMetadata<'_>) -> Option<(String, Option<String>)> {
     })?;
     let position = collection.refinements().by_property("group-position").next().and_then(|p| number(p.value()));
     Some((collection.value().to_owned(), position))
-}
-
-/// A description's text without its HTML. Blocks end their line.
-fn plain_text(html: &str) -> String {
-    let mut out = String::new();
-    let mut rest = html;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        let Some(close) = rest[open..].find('>') else {
-            rest = &rest[open..];
-            break;
-        };
-        let tag = rest[open + 1..open + close].trim_start_matches('/').to_lowercase();
-        let name: String = tag.chars().take_while(char::is_ascii_alphanumeric).collect();
-        if matches!(name.as_str(), "p" | "br" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "blockquote" | "tr") {
-            out.push('\n');
-        }
-        rest = &rest[open + close + 1..];
-    }
-    out.push_str(rest);
-    for (entity, text) in [
-        ("&nbsp;", " "),
-        ("&#160;", " "),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&amp;", "&"),
-    ] {
-        out = out.replace(entity, text);
-    }
-    let lines = out.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty());
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

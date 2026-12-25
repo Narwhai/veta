@@ -4,6 +4,8 @@
 use rune::ScrollSpec;
 use veta_core::property::Origin;
 
+use veta_core::online::Service;
+
 use super::*;
 use crate::palette::{Appearance, Theme};
 
@@ -19,7 +21,8 @@ pub fn page(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(col().gap(14.0).child(back_button(s, p)).child(text("Settings").font(PAGE_TITLE).color(p.tx)))
         .child(folders(s, p))
         .child(films::settings(s, p, kit))
-        .child(films::comic_settings(s, p))
+        .child(films::service_settings(s, Service::OpenLibrary, p))
+        .child(films::service_settings(s, Service::MangaUpdates, p))
         .child(appearance(s, p))
         .child(properties(s, p, kit))
         .children(problems(s, p));

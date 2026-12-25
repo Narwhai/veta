@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use veta_core::Library;
 use veta_core::item::Item;
-use veta_core::online::{Answer, Credit, Film, Match, Role, Work};
+use veta_core::online::{Answer, Credit, Film, Match, Role, Service, Work};
 use veta_core::property::ItemType;
 use veta_core::query::{Direction, Node, Operator};
 use veta_core::value::Value;
@@ -407,12 +407,12 @@ fn films_are_offered_once_and_only_looked_up_when_accepted() {
     assert!(w.has("films-offer") && !w.app().can_look_up(ItemType::Movie));
     w.click("films-later");
     assert!(!w.has("films-offer"));
-    assert_eq!(w.app().prefs.films, Some(false));
+    assert_eq!(w.app().prefs.asks(Service::Tmdb), Some(false));
 
     let mut w = Window::open();
     w.click("films-accept");
     // Tests are built without a key, so it asks for one.
-    assert_eq!((&w.app().page, w.app().prefs.films), (&Page::Settings, Some(true)));
+    assert_eq!((&w.app().page, w.app().prefs.asks(Service::Tmdb)), (&Page::Settings, Some(true)));
     assert!(!w.app().can_look_up(ItemType::Movie));
     w.type_text("abc123");
     w.key(Key::Enter);
@@ -433,7 +433,10 @@ fn comics_are_offered_on_their_own_and_need_no_key() {
     w.click("comics-accept");
     assert!(!w.has("comics-offer"));
     assert!(w.app().can_look_up(ItemType::Comic) && !w.app().can_look_up(ItemType::Show));
-    assert_eq!((w.app().prefs.films, w.app().prefs.comics), (Some(false), Some(true)));
+    assert_eq!(
+        (w.app().prefs.asks(Service::Tmdb), w.app().prefs.asks(Service::MangaUpdates)),
+        (Some(false), Some(true))
+    );
     w.click("settings");
     w.click("comics-off");
     assert!(!w.app().can_look_up(ItemType::Comic));
@@ -699,4 +702,52 @@ fn a_scan_and_pictures_arrive_from_their_threads() {
     // Asked for by the cards, and found to be missing.
     let settled = |s: &App| s.library.items().iter().all(|i| s.art.as_ref().unwrap().is_known(i.main_file().unwrap()));
     wait(&mut rt, "the pictures are looked for", &settled);
+}
+
+#[test]
+fn two_copies_are_made_one_and_two_again() {
+    let mut w = Window::over(&[
+        "Make It Stick.pdf",
+        "Make It Stick - The Science of Learning.epub",
+        "Dune.epub",
+        "Alien (Ridley Scott, 1979).mkv",
+    ]);
+    let kept =
+        w.app().library.items().iter().find(|i| i.item_type == ItemType::Book && i.title() != "Dune").unwrap().id;
+    w.rt.update(|s, _| s.show_item(kept));
+    w.settle();
+    assert!(w.app().has_copies);
+    w.click("item-merge");
+    let item = |w: &Window| w.app().library.item(kept).cloned().unwrap();
+    // A film is never offered, nor is what has another title until it's typed.
+    let offered = |w: &Window| w.app().mergeable(&item(w)).iter().map(|i| i.title().to_owned()).collect::<Vec<_>>();
+    let alike = offered(&w);
+    assert_eq!(alike.len(), 1, "{alike:?}");
+    let other = w.item(&alike[0]).id;
+    w.type_text("dun");
+    assert_eq!(offered(&w), ["Dune"]);
+    w.key(Key::Escape);
+    assert!(!w.has("merge-search"));
+
+    w.click("item-merge");
+    w.click(&format!("merge-{other}"));
+    assert_eq!((item(&w).files.len(), w.app().library.items().len()), (2, 3));
+    assert!(!w.has("merger") && w.app().library.item(other).is_none());
+    assert!(!w.app().has_copies);
+    w.click("notice-undo");
+    assert_eq!((item(&w).files.len(), w.app().library.items().len()), (1, 4));
+    assert!(w.app().library.item(other).is_some() && w.app().notice.is_none());
+}
+
+#[test]
+fn books_are_offered_once_films_have_been_answered_for() {
+    let mut w = Window::open();
+    assert!(w.has("films-offer") && !w.has("books-offer"));
+    w.click("films-later");
+    assert!(w.has("books-offer"));
+    w.click("books-accept");
+    assert!(w.app().can_look_up(ItemType::Book) && !w.app().can_look_up(ItemType::Movie));
+    w.open_item("Dune");
+    w.click("film-find");
+    assert!(w.has("film-search"));
 }

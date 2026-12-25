@@ -1,34 +1,39 @@
-//! Matching movies and shows with TMDB and comics with MangaUpdates: the offers to do it, choosing
+//! Matching movies and shows with TMDB, comics with MangaUpdates and books with Open Library: the offers to do it, choosing
 //! between several, the page of ones to check, and the settings.
 
 use std::sync::Arc;
 
 use rune::ScrollSpec;
-use veta_core::online::{self, Film, Match, Role, Size, Titles, Work};
+use veta_core::online::{self, Film, Match, Role, Service, Size, Titles, Work};
 
 use super::*;
 use crate::app::films::{KEY_PAGE, has_built_in_key};
 use crate::art::Subject;
+use crate::prefs::service_key;
 
 const POSTER_W: f32 = 104.0;
 
 /// The offer, above what a view lists, until someone takes it or not.
 pub fn offer(s: &App, p: &Palette) -> Option<El> {
-    let work = s.offered_online()?;
-    let is_comic = work == Work::Comic;
-    let (glyph, title, about) = match is_comic {
-        true => (
-            &icons::COMIC,
-            "Get authors, descriptions and more for your comics?",
-            "Veta can look manga up on MangaUpdates, a free manga database. That sends MangaUpdates their titles.",
-        ),
-        false => (
+    let service = s.offered_online()?;
+    let (glyph, title, about) = match service {
+        Service::Tmdb => (
             &icons::MOVIE,
             "Get posters, casts and more for your films and shows?",
             "Veta can look them up on TMDB, a free film and TV database. That sends TMDB their titles, directors and years.",
         ),
+        Service::MangaUpdates => (
+            &icons::COMIC,
+            "Get authors, descriptions and more for your comics?",
+            "Veta can look manga up on MangaUpdates, a free manga database. That sends MangaUpdates their titles.",
+        ),
+        Service::OpenLibrary => (
+            &icons::BOOK,
+            "Get genres, first editions, descriptions and more for your books?",
+            "Veta can look them up on Open Library, a free library catalogue. That sends Open Library their ISBNs, titles and authors.",
+        ),
     };
-    let key = |what: &str| format!("{}-{what}", if is_comic { "comics" } else { "films" });
+    let key = |what: &str| format!("{}-{what}", service_key(service));
     let words = col()
         .grow(1.0)
         .shrink()
@@ -36,15 +41,9 @@ pub fn offer(s: &App, p: &Palette) -> Option<El> {
         .gap(2.0)
         .child(text(title).font(TITLE).color(p.tx))
         .child(text(about).font(SMALL).color(p.tx2).wrap());
-    let later = quiet(key("later"), "No thanks", p).on_press(move |s: &mut App| match is_comic {
-        true => s.turn_comics(false),
-        false => s.turn_films(false),
-    });
+    let later = quiet(key("later"), "No thanks", p).on_press(move |s: &mut App| s.turn(service, false));
     let accept = button(key("accept"), &icons::SEARCH, "Look them up", true, p);
-    let accept = accept.on_press(move |s: &mut App, tx: &mut Tx| match is_comic {
-        true => s.turn_comics(true),
-        false => s.accept_films(tx),
-    });
+    let accept = accept.on_press(move |s: &mut App, tx: &mut Tx| s.accept_service(service, tx));
     let bar = row()
         .key(key("offer"))
         .w_full()
@@ -63,7 +62,7 @@ pub fn offer(s: &App, p: &Palette) -> Option<El> {
 }
 
 /// A button that's only its words.
-fn quiet(key: impl Into<String>, label: &str, p: &Palette) -> El {
+pub fn quiet(key: impl Into<String>, label: &str, p: &Palette) -> El {
     text(label.to_owned())
         .key(key.into())
         .font(TITLE)
@@ -98,6 +97,7 @@ pub fn actions(s: &App, item: &Item, p: &Palette) -> Vec<El> {
             Work::Film => "film",
             Work::Show => "show",
             Work::Comic => "manga",
+            Work::Book => "book",
         };
         let label = if item.film().is_some() { format!("Wrong {word}?") } else { format!("Find {word}…") };
         out.push(
@@ -134,6 +134,7 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
                 .label("Film")
                 .placeholder(match item.item_type {
                     ItemType::Comic => "Title, or a link to its page on MangaUpdates",
+                    ItemType::Book => "Title and author, ISBN, or a link to its page on Open Library",
                     _ => "Title, title and year, or a TMDB or IMDb link",
                 })
                 .leading_icon(&rune_kit::glyphs::SEARCH)
@@ -165,6 +166,7 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
                 (1, _) => "Is it this one?",
                 (_, ItemType::Show) => "Which show is this?",
                 (_, ItemType::Comic) => "Which one is this?",
+                (_, ItemType::Book) => "Which book is this?",
                 _ => "Which film is this?",
             };
             row().w_full().child(text(asked).font(GROUP).color(p.tx))
@@ -212,12 +214,13 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
 
 /// What tells films apart: "1985 · Edward Yang · 1:59:00".
 fn told_apart(film: &Film) -> Vec<String> {
-    let maker = if film.work == Work::Comic { Role::Author } else { Role::Director };
+    let maker = if matches!(film.work, Work::Comic | Work::Book) { Role::Author } else { Role::Director };
     let director = film.people(maker).take(3).collect::<Vec<_>>().join(", ");
     let year = film.year().map(|y| y.to_string()).unwrap_or_default();
     let word = if film.work == Work::Comic { "volumes" } else { "episodes" };
     let length = film.minutes.map(minutes).or_else(|| Some(format!("{} {word}", film.total()?))).unwrap_or_default();
-    let when = [year, length].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+    let by = film.edition.as_ref().and_then(|e| e.publisher.clone()).unwrap_or_default();
+    let when = [year, length, by].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
     [director, when].into_iter().filter(|s| !s.is_empty()).collect()
 }
 
@@ -232,7 +235,10 @@ fn candidate(s: &App, item: veta_core::item::ItemId, film: &Arc<Film>, p: &Palet
     let poster = el().w_full().aspect_ratio(2.0 / 3.0).radius(4.0).fill(p.ui.alpha(0.45));
     let poster = match image {
         Some(image) => poster.pixels_fit(image.pixels(), SurfaceFit::Fill),
-        None => poster.center().child(icon(&icons::MOVIE, 24.0).color(p.tx3)),
+        None => {
+            let glyph = if film.work == Work::Book { &icons::BOOK } else { &icons::MOVIE };
+            poster.center().child(icon(glyph, 24.0).color(p.tx3))
+        }
     };
     let under = told_apart(film);
     let also = (film.original_title != film.title).then(|| film.original_title.clone());
@@ -346,14 +352,15 @@ pub fn status(s: &App, p: &Palette) -> Option<El> {
 }
 
 pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
-    let current = if s.prefs.films == Some(true) { "on" } else { "off" };
+    let current = if s.prefs.asks(Service::Tmdb) == Some(true) { "on" } else { "off" };
     let switch = segments("films", &[("on", "On", None), ("off", "Off", None)], current, p, |s: &mut App, v| {
-        s.turn_films(v == "on")
+        s.turn(Service::Tmdb, v == "on")
     });
     let row_of =
         |label: &str| row().w_full().gap(12.0).center_y().child(text(label.to_owned()).font(BODY).color(p.tx2).w(70.0));
     let field = TextInput::new(&s.films.key)
         .label("TMDB key")
+        .secure()
         .placeholder(if has_built_in_key() {
             "Optional: a key of your own"
         } else {
@@ -418,47 +425,56 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(hint(&about_titles, p))
         .child(row_of("Key").child(field).child(get))
         .child(hint(about_key, p))
-        .child(state(s, Work::Film, p))
+        .child(state(s, Service::Tmdb, p))
         .child(credit)
 }
 
-/// The same for comics, which need no key.
-pub fn comic_settings(s: &App, p: &Palette) -> El {
-    let current = if s.prefs.comics == Some(true) { "on" } else { "off" };
-    let switch = segments("comics", &[("on", "On", None), ("off", "Off", None)], current, p, |s: &mut App, v| {
-        s.turn_comics(v == "on")
-    });
-    let site = text("mangaupdates.com")
-        .key("comics-credit")
+/// The same for a service that needs no key.
+pub fn service_settings(s: &App, service: Service, p: &Palette) -> El {
+    let (section, title, about, credit, site) = match service {
+        Service::OpenLibrary => (
+            "settings-books",
+            "Book details",
+            "Veta can look your books up on Open Library for genres, subjects, descriptions, covers and when they first came out. That sends Open Library their ISBNs, titles and authors, and nothing else. What a book's own file says about it stays.",
+            "Details of books come from Open Library, a project of the Internet Archive:",
+            "openlibrary.org",
+        ),
+        _ => (
+            "settings-comics",
+            "Comic details",
+            "Veta can look manga up on MangaUpdates for authors, genres, descriptions and how many volumes there are. That sends MangaUpdates their titles, and nothing else. It asks for one a second at most, so a large collection takes a while the first time.",
+            "Details of manga, manhwa and manhua come from MangaUpdates:",
+            "www.mangaupdates.com",
+        ),
+    };
+    let key = service_key(service);
+    let current = if s.prefs.asks(service) == Some(true) { "on" } else { "off" };
+    let choices = [("on", "On", None), ("off", "Off", None)];
+    let switch = segments(key, &choices, current, p, move |s: &mut App, v| s.turn(service, v == "on"));
+    let link = text(site.trim_start_matches("www."))
+        .key(format!("{key}-credit"))
         .font(SMALL)
         .color(p.accent)
         .cursor(Cursor::Pointer)
         .role("link")
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            if let Err(e) = tx.open_url("https://www.mangaupdates.com") {
-                s.say(format!("Couldn't open MangaUpdates: {e:?}"));
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Err(e) = tx.open_url(&format!("https://{site}")) {
+                s.say(format!("Couldn't open {site}: {e:?}"));
             }
         });
-    let credit = row()
-        .gap(4.0)
-        .center_y()
-        .child(text("Details of manga, manhwa and manhua come from MangaUpdates:").font(SMALL).color(p.tx3))
-        .child(site);
-    let about = "Veta can look manga up on MangaUpdates for authors, genres, descriptions and how many volumes there are. That sends MangaUpdates their titles, and nothing else. It asks for one a second at most, so a large collection takes a while the first time.";
-    super::settings::section("settings-comics", "Comic details", about, p)
+    super::settings::section(section, title, about, p)
         .child(row().w_full().gap(12.0).center_y().child(text("Look up").font(BODY).color(p.tx2).w(70.0)).child(switch))
-        .child(state(s, Work::Comic, p))
-        .child(credit)
+        .child(state(s, service, p))
+        .child(row().gap(4.0).center_y().child(text(credit).font(SMALL).color(p.tx3)).child(link))
 }
 
 /// How looking things up is going, or went.
-fn state(s: &App, work: Work, p: &Palette) -> El {
-    let is_comic = work == Work::Comic;
-    let key = |what: &str| format!("{}-{what}", if is_comic { "comics" } else { "films" });
-    let [matched, to_check, missing] = s.match_counts(is_comic);
+fn state(s: &App, service: Service, p: &Palette) -> El {
+    let key = |what: &str| format!("{}-{what}", service_key(service));
+    let [matched, to_check, missing] = s.match_counts(service);
     let state = row().w_full().gap(8.0).center_y().min_h(30.0);
     // It says whose it is.
-    let trouble = s.films.trouble.as_ref().map(ToString::to_string).filter(|t| t.contains(work.source()));
+    let trouble = s.films.trouble.as_ref().map(ToString::to_string).filter(|t| t.contains(service.name()));
     if let Some(trouble) = trouble {
         return state
             .child(text(trouble).key(key("error")).role("alert").font(BODY).color(p.red).wrap().shrink())

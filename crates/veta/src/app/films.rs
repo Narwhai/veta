@@ -1,5 +1,6 @@
-//! Which films, shows and manga the library has: asking TMDB and MangaUpdates on threads of their
-//! own, and what a person says about the answers. Neither is asked until someone turns it on.
+//! Which films, shows, manga and books the library has: asking TMDB, MangaUpdates and Open Library
+//! on threads of their own, and what a person says about the answers. None of them is asked until
+//! someone turns it on.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use rune::{TextEdit, Tx};
 use veta_core::item::{Item, ItemId};
-use veta_core::online::{self, Answer, Film, Lookup, MangaUpdates, Match, Online, Titles, Tmdb, Trouble, Work};
+use veta_core::online::{
+    self, Answer, Film, Lookup, MangaUpdates, Match, Online, OpenLibrary, Service, Titles, Tmdb, Trouble,
+};
 use veta_core::property::ItemType;
 
 use super::{App, Page, selected_text};
@@ -51,7 +54,7 @@ pub struct Run {
 }
 
 enum Message {
-    Answer(Lookup, Answer),
+    Answer(Box<(Lookup, Answer)>),
     /// Why it gave up.
     Stopped(Trouble),
 }
@@ -83,9 +86,12 @@ impl App {
     pub(super) fn connect(&mut self) {
         let own = self.prefs.tmdb_key.trim();
         let key = if own.is_empty() { BUILT_IN_KEY.unwrap_or_default().trim() } else { own };
-        let is_on = self.prefs.films == Some(true) && !key.is_empty();
-        let manga = (self.prefs.comics == Some(true)).then(MangaUpdates::default);
-        self.films.online = Arc::new(Online { tmdb: is_on.then(|| Tmdb::new(key)), manga });
+        let is_on = |service| self.prefs.asks(service) == Some(true);
+        self.films.online = Arc::new(Online {
+            tmdb: (is_on(Service::Tmdb) && !key.is_empty()).then(|| Tmdb::new(key)),
+            manga: is_on(Service::MangaUpdates).then(MangaUpdates::default),
+            books: is_on(Service::OpenLibrary).then(OpenLibrary::default),
+        });
         self.films.run = None;
         self.films.trouble = None;
         if let Some(art) = &self.art {
@@ -99,18 +105,14 @@ impl App {
     }
 
     /// What to offer looking up: something there is, that nobody has said about yet. One at a time.
-    pub fn offered_online(&self) -> Option<Work> {
-        let has = |is_comic: bool| self.known_online().any(|i| (i.item_type == ItemType::Comic) == is_comic);
-        match (self.prefs.films, self.prefs.comics) {
-            (None, _) if has(false) => Some(Work::Film),
-            (_, None) if has(true) => Some(Work::Comic),
-            _ => None,
-        }
+    pub fn offered_online(&self) -> Option<Service> {
+        let is_new = |s: &Service| self.prefs.asks(*s).is_none() && self.known_to(*s).next().is_some();
+        Service::ALL.into_iter().find(is_new)
     }
 
-    /// Movies, shows and comics.
-    fn known_online(&self) -> impl Iterator<Item = &Item> {
-        self.library.items().iter().filter(|i| Work::of(i.item_type).is_some())
+    /// What a service could know about.
+    fn known_to(&self, service: Service) -> impl Iterator<Item = &Item> {
+        self.library.items().iter().filter(move |i| Service::of(i.item_type) == Some(service))
     }
 
     /// What the things to check are called.
@@ -122,6 +124,7 @@ impl App {
             [ItemType::Movie] => "films",
             [ItemType::Show] => "shows",
             [ItemType::Comic] => "comics",
+            [ItemType::Book] => "books",
             [ItemType::Movie, ItemType::Show] => "films and shows",
             _ => "titles",
         }
@@ -129,13 +132,13 @@ impl App {
 
     /// The ones that could be one of several.
     pub fn to_check(&self) -> impl Iterator<Item = &Item> {
-        self.known_online().filter(|i| matches!(i.matched, Match::Unsure(_)))
+        self.library.items().iter().filter(|i| matches!(i.matched, Match::Unsure(_)))
     }
 
-    /// How many films and shows, or comics, are matched, to check, and not found.
-    pub fn match_counts(&self, comics: bool) -> [usize; 3] {
+    /// How much of what a service could know is matched, to check, and not found.
+    pub fn match_counts(&self, service: Service) -> [usize; 3] {
         let mut counts = [0; 3];
-        for item in self.known_online().filter(|i| (i.item_type == ItemType::Comic) == comics) {
+        for item in self.known_to(service) {
             match item.matched {
                 Match::Film { .. } => counts[0] += 1,
                 Match::Unsure(_) => counts[1] += 1,
@@ -146,25 +149,18 @@ impl App {
         counts
     }
 
-    /// Turns lookups on or off. What was found stays either way.
-    pub fn turn_films(&mut self, on: bool) {
-        self.prefs.films = Some(on);
+    /// Turns asking a service on or off. What was found stays either way.
+    pub fn turn(&mut self, service: Service, on: bool) {
+        self.prefs.ask(service, on);
         self.prefs.save();
         self.connect();
         self.look_up();
     }
 
-    pub fn turn_comics(&mut self, on: bool) {
-        self.prefs.comics = Some(on);
-        self.prefs.save();
-        self.connect();
-        self.look_up();
-    }
-
-    /// Turns lookups on from the offer. Without a key, settings is where one goes.
-    pub fn accept_films(&mut self, tx: &mut Tx) {
-        self.turn_films(true);
-        if !self.can_look_up(ItemType::Movie) {
+    /// Turns a service on from the offer. If it needs a key, settings is where that goes.
+    pub fn accept_service(&mut self, service: Service, tx: &mut Tx) {
+        self.turn(service, true);
+        if service == Service::Tmdb && !self.can_look_up(ItemType::Movie) {
             self.show_settings();
             tx.scroll_into_view("settings-films");
             tx.focus("tmdb-key", true);
@@ -183,7 +179,7 @@ impl App {
         if key != self.prefs.tmdb_key {
             self.prefs.tmdb_key = key;
             // Someone who pastes a key wants it used.
-            self.turn_films(true);
+            self.turn(Service::Tmdb, true);
         }
     }
 
@@ -208,7 +204,7 @@ impl App {
         let (stopped, total) = (stop.clone(), due.len());
         let work = move || {
             let ended = online::look_up_all(&online, due, |lookup, answer| {
-                let is_heard = tx.send(Message::Answer(lookup, answer)).is_ok();
+                let is_heard = tx.send(Message::Answer(Box::new((lookup, answer)))).is_ok();
                 waker();
                 is_heard && !stopped.load(Ordering::Relaxed)
             });
@@ -236,9 +232,9 @@ impl App {
         let before = run.done;
         let is_over = loop {
             match run.messages.try_recv() {
-                Ok(Message::Answer(lookup, answer)) => {
+                Ok(Message::Answer(answered)) => {
                     run.done += 1;
-                    run.arrived.push((lookup, answer));
+                    run.arrived.push(*answered);
                 }
                 Ok(Message::Stopped(trouble)) => self.films.trouble = Some(trouble),
                 Err(TryRecvError::Empty) => break false,
@@ -360,17 +356,23 @@ impl App {
 
 /// Shows the app as it is with lookups on. For headless runs and tests, which stay offline.
 pub fn connect_for_show(s: &mut App) {
-    s.prefs.films = Some(true);
-    s.prefs.comics = Some(true);
-    s.films.online = Arc::new(Online { tmdb: Some(Tmdb::new("for show")), manga: Some(MangaUpdates::default()) });
+    Service::ALL.into_iter().for_each(|service| s.prefs.ask(service, true));
+    s.films.online = Arc::new(Online {
+        tmdb: Some(Tmdb::new("for show")),
+        manga: Some(MangaUpdates::default()),
+        books: Some(OpenLibrary::default()),
+    });
 }
 
 /// Looks films up at a stand-in for TMDB.
 #[cfg(test)]
 pub fn connect_to(s: &mut App, address: &str) {
     s.headless = false;
-    s.prefs.films = Some(true);
-    s.films.online =
-        Arc::new(Online { tmdb: Some(Tmdb::at("k", address, address)), manga: Some(MangaUpdates::at(address)) });
+    s.prefs.ask(Service::Tmdb, true);
+    s.films.online = Arc::new(Online {
+        tmdb: Some(Tmdb::at("k", address, address)),
+        manga: Some(MangaUpdates::at(address)),
+        books: Some(OpenLibrary::at(address)),
+    });
     s.look_up();
 }

@@ -35,11 +35,16 @@ cargo run --release -p veta
 - **Films** can be looked up on [TMDB](https://www.themoviedb.org) for posters, directors, casts and
   more. It's off until you turn it on, and sends TMDB only titles, directors,
   years and IMDb IDs. The ones Veta
-  isn't sure about wait under *Films to check*. They go by their English or original titles, as you
+  isn't sure about wait under *to check*. They go by their English or original titles, as you
   set.
 - **Manga** can be looked up on [MangaUpdates](https://www.mangaupdates.com) for authors, genres,
   descriptions and how many volumes there are. It's off until you turn it on, needs no key, and sends
   MangaUpdates only titles.
+- **Books** can be looked up on [Open Library](https://openlibrary.org) for genres, subjects,
+  descriptions, covers, original titles and when they first came out. It's off until you turn it on,
+  needs no key, and sends Open Library only ISBNs, titles and authors.
+- **Two copies** of the same thing become one with *Merge…* on its page, which first shows what looks
+  alike. Only Veta's list changes, never the files. A file can be given its own page again.
 - **Keys:** arrows move through a view and Enter opens an item's page. `/` or Ctrl+F searches,
   Ctrl+O opens the file, Escape goes back. Ctrl+1 and Ctrl+2 switch tabs.
 
@@ -68,7 +73,8 @@ VETA_TMDB_KEY=... cargo build --release -p veta
 Never commit a key. `veta-cli match` takes one from the same variable and lists what it matched.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Details of manga come from
-[MangaUpdates](https://www.mangaupdates.com).
+[MangaUpdates](https://www.mangaupdates.com), and those of books from
+[Open Library](https://openlibrary.org), a project of the Internet Archive.
 
 ## Licence
 

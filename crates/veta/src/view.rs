@@ -7,6 +7,7 @@ mod header;
 mod home;
 mod item;
 mod menus;
+mod merging;
 mod properties;
 mod series;
 mod settings;
@@ -19,7 +20,7 @@ use rune::{
 };
 use rune_kit::{Kit, PaletteSeed, TextInput};
 use veta_core::item::Item;
-use veta_core::online::{Size, Work};
+use veta_core::online::Size;
 use veta_core::property::{ItemType, id};
 use veta_core::value::{Kind, Value};
 
@@ -107,7 +108,7 @@ fn notice(s: &App, p: &Palette) -> Option<El> {
     let undo = notice
         .undo
         .is_some()
-        .then(|| button("notice-undo", "Undo", p.accent).on_press(|s: &mut App, tx: &mut Tx| s.undo_delete(tx)));
+        .then(|| button("notice-undo", "Undo", p.accent).on_press(|s: &mut App, tx: &mut Tx| s.undo(tx)));
     let toast = row()
         .key("notice")
         .role("alert")
@@ -167,13 +168,13 @@ fn byline(s: &App, item: &Item) -> String {
 
 /// What an item's picture can be of, the best first: the poster of the film it is, else its file.
 fn subjects<'a>(s: &'a App, item: &'a Item) -> Vec<Subject<'a>> {
-    // A comic's own first page is larger than the cover MangaUpdates has.
-    let film = item.film().filter(|f| f.work != Work::Comic);
-    let poster = film.and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
+    let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
+    // A book's own cover is the one someone has, and a comic's first page is larger than any.
+    let (poster, cover) = if item.item_type.is_read() { (None, poster) } else { (poster, None) };
     let still = item.still.as_deref().map(|path| Subject::Film(path, Size::Still));
     // A series looks like its first volume.
     let first = s.library.children(item).next().and_then(Item::main_file);
-    poster.into_iter().chain(still).chain(item.main_file().or(first).map(Subject::File)).collect()
+    poster.into_iter().chain(still).chain(item.main_file().or(first).map(Subject::File)).chain(cover).collect()
 }
 
 /// "3 of 30 episodes", or "22 volumes" when that's all of them, or who knows.

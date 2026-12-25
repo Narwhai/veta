@@ -3,7 +3,7 @@
 
 use rune::prefs::Prefs as Store;
 use rune::rune_json::Value as Json;
-use veta_core::online::Titles;
+use veta_core::online::{Service, Titles};
 use veta_core::query::ViewId;
 
 use crate::app::Tab;
@@ -19,10 +19,8 @@ pub struct Prefs {
     pub appearance: Appearance,
     pub tab: Tab,
     pub view: Option<ViewId>,
-    /// Whether films are looked up online. `None` until someone has said.
-    pub films: Option<bool>,
-    /// Whether comics are.
-    pub comics: Option<bool>,
+    /// Whether each service is asked, in the order of `Service::ALL`. `None` until someone has said.
+    asked: [Option<bool>; 3],
     /// Which title films go by.
     pub titles: Titles,
     /// Someone's own key for TMDB, empty without one.
@@ -49,11 +47,19 @@ impl Prefs {
         let appearance = text("appearance").and_then(|id| Appearance::ALL.into_iter().find(|a| a.id() == id));
         let view = text("view").and_then(|id| ViewId::parse(&id));
         let tab = text("tab").and_then(|id| Tab::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
-        let films = text("films").map(|on| on == "on");
-        let comics = text("comics").map(|on| on == "on");
+        let asked = Service::ALL.map(|s| text(service_key(s)).map(|on| on == "on"));
         let tmdb_key = text("tmdb_key").unwrap_or_default();
         let titles = text("titles").and_then(|id| Titles::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
-        Prefs { tab, titles, theme, appearance: appearance.unwrap_or_default(), view, films, comics, tmdb_key, store }
+        Prefs { tab, titles, theme, appearance: appearance.unwrap_or_default(), view, asked, tmdb_key, store }
+    }
+
+    /// Whether a service is asked, once someone has said.
+    pub fn asks(&self, service: Service) -> Option<bool> {
+        self.asked[service as usize]
+    }
+
+    pub fn ask(&mut self, service: Service, on: bool) {
+        self.asked[service as usize] = Some(on);
     }
 
     /// Saves the current values. Losing one costs a click, so a failure is only worth a line.
@@ -61,8 +67,9 @@ impl Prefs {
         let mut entries = vec![("theme", self.theme.id().to_owned()), ("appearance", self.appearance.id().to_owned())];
         entries.push(("tab", self.tab.id().to_owned()));
         entries.extend(self.view.map(|v| ("view", v.to_string())));
-        for (key, on) in [("films", self.films), ("comics", self.comics)] {
-            entries.extend(on.map(|on| (key, if on { "on" } else { "off" }.to_owned())));
+        for service in Service::ALL {
+            let on = self.asks(service);
+            entries.extend(on.map(|on| (service_key(service), if on { "on" } else { "off" }.to_owned())));
         }
         entries.push(("titles", self.titles.id().to_owned()));
         entries.push(("tmdb_key", self.tmdb_key.clone()));
@@ -71,5 +78,14 @@ impl Prefs {
                 eprintln!("Couldn't save preferences: {e}");
             }
         }
+    }
+}
+
+/// What a service is for, which names its preference and its widgets.
+pub fn service_key(service: Service) -> &'static str {
+    match service {
+        Service::Tmdb => "films",
+        Service::MangaUpdates => "comics",
+        Service::OpenLibrary => "books",
     }
 }

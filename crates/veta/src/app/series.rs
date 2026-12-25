@@ -63,8 +63,9 @@ impl App {
         }
     }
 
-    /// Works out what's next in the series that's open.
+    /// Works out what's next in the series that's open, and whether there's another copy of it.
     pub(super) fn update_next(&mut self) {
+        self.has_copies = self.open_item().is_some_and(|i| !self.library.look_alikes(i).is_empty());
         let next = self.open_item().filter(|i| i.is_series()).and_then(|i| self.library.next_in(i)).map(|i| i.id);
         self.next_part = next;
     }

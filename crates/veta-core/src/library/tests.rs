@@ -205,6 +205,14 @@ fn copies_of_one_book_are_one_item() {
     assert_eq!(scan(&mut library), Report::default());
     assert_eq!(library.item(solenoid.id).unwrap().files.len(), 2);
     library.set(alone, &id::STATUS.into(), &["Reading".into()]).unwrap();
+    let undo = library.merge(solenoid.id, alone).unwrap();
+    library.unmerge(&undo).unwrap();
+    let (kept, back) = (library.item(solenoid.id).unwrap(), library.item(alone).unwrap());
+    assert_eq!((kept.files.len(), kept.value(id::STATUS)), (2, &Value::None));
+    assert_eq!((back.files.len(), back.value(id::STATUS)), (1, &text("Reading")));
+    assert_eq!(library.look_alikes(back).iter().map(|i| i.id).collect::<Vec<_>>(), [solenoid.id]);
+    library.merge(solenoid.id, alone).unwrap();
+    assert!(library.unmerge(&undo).is_ok(), "however often");
     library.merge(solenoid.id, alone).unwrap();
     let merged = library.item(solenoid.id).unwrap();
     assert_eq!((merged.files.len(), merged.value(id::STATUS)), (3, &text("Reading")));

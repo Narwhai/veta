@@ -7,8 +7,8 @@ Read [docs/design.md](docs/design.md) before changing how items, files or values
 - `crates/veta-core`: the library, with no user interface. `value` and `property` say what values
   are, `query` evaluates views, `extract` reads files and their names, `scan` looks through folders,
   `library` is the database, and `library/series.rs` puts episodes and volumes in their series.
-  `online` looks films and shows up on TMDB and manga up on MangaUpdates, and decides which one an
-  item is.
+  `online` looks films and shows up on TMDB, manga up on MangaUpdates and books up on Open Library,
+  and decides which one an item is.
 - `crates/veta`: the app, built with Rune. `app` is its state and everything that changes it, `view`
   draws it, `art` loads covers, posters and stills. `app/home.rs` works out what Home shows. The
   look and many controls come from Peri (`~/Repos/peri`).
@@ -38,7 +38,8 @@ Try changes to reading or matching on a real library too, kept apart from the pe
 `VETA_DATA=$(mktemp -d) cargo run --release -p veta-cli -- add <folder>`, then `coverage`.
 
 `VETA_TMDB_KEY=... VETA_DATA=<copy> cargo run --release -p veta-cli -- match` lists what was matched,
-what's unsure and what wasn't found. Read all of it after changing `online/matching.rs`.
+what's unsure and what wasn't found. Read all of it after changing `online/matching.rs`,
+`online/books.rs` or `online/manga.rs`. `copies` lists what looks like the same thing twice.
 
 Look at interface changes. `src/main.rs` lists the scenes, and `VETA_DATA` has to be a copy, since
 scenes change views:

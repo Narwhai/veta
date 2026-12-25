@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
@@ -17,7 +18,7 @@ use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::kurbo::{Affine, BezPath, Rect};
 use hayro::{PixmapSettings, RenderCache, RenderSettings, vello_cpu::color::palette::css::WHITE};
 
-use super::{Failure, isbn, push};
+use super::{Failure, isbn, letters, names, push};
 use crate::item::Metadata;
 use crate::property::{ItemType, id};
 
@@ -64,7 +65,15 @@ pub fn read(path: &Path) -> Result<Metadata, Failure> {
         let about = pdf.metadata();
         let said = |bytes: &Option<Box<[u8]>>| decode(bytes.as_deref().unwrap_or_default());
         let front = front_matter(&pdf);
-        Ok(metadata(&said(&about.title), &said(&about.author), pdf.pages().len(), &front))
+        let mut out = metadata(&said(&about.title), &said(&about.author), pdf.pages().len(), &front);
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let (title, author) = confirmed(&name, &front);
+        for (id, found) in [(id::TITLE, title), (id::AUTHOR, author)] {
+            if !out.contains_key(id) {
+                push(&mut out, id, found.unwrap_or_default());
+            }
+        }
+        Ok(out)
     })
 }
 
@@ -158,27 +167,11 @@ fn title_of(said: &str) -> Option<String> {
     (is_title && !is_file && !is_made_up && !is_address(&title)).then_some(title)
 }
 
-/// The people in a list of names, each given name first: "Mano, M. Morris; Ciletti, Michael",
-/// "A B, C D and E F". Anything that isn't a full name is left out: it's mostly whoever's computer
-/// it was.
+/// The people a PDF names. Anything that isn't a full name is left out: it's mostly whoever's
+/// computer it was.
 fn people(said: &str) -> Vec<String> {
     if is_address(said) {
         return Vec::new();
-    }
-    let mut out = Vec::new();
-    let separate = said.replace(" and ", ";").replace(" & ", ";").replace(" with ", ";");
-    for piece in separate.split(';') {
-        let is_year = |p: &str| p.chars().all(|c| c.is_ascii_digit() || "-–? ".contains(c));
-        let is_suffix =
-            |p: &str| ["jr", "jr.", "sr", "sr.", "ii", "iii", "phd", "ph.d."].contains(&p.to_lowercase().as_str());
-        let parts: Vec<&str> =
-            piece.split(',').map(str::trim).filter(|p| !p.is_empty() && !is_year(p) && !is_suffix(p)).collect();
-        let is_full = |p: &&str| p.split_whitespace().count() > 1;
-        match parts[..] {
-            // "Lynch, David K."
-            [last, first] if !is_full(&last) => out.push(format!("{first} {last}")),
-            _ => out.extend(parts.into_iter().filter(is_full).map(str::to_owned)),
-        }
     }
     let programs = ["download", "calibre", "adobe", "microsoft", "administrator", "scanner", "user", "publisher"];
     let is_person = |name: &String| {
@@ -189,8 +182,29 @@ fn people(said: &str) -> Vec<String> {
             && name.chars().all(|c| c.is_alphabetic() || " .'’-".contains(c))
             && name.chars().any(char::is_uppercase)
     };
-    out.retain(is_person);
-    out
+    names(said).into_iter().filter(is_person).collect()
+}
+
+/// The title and the author on the first pages, if the file's name has them run together:
+/// "planethongkong-davidbordwell" is "Planet Hong Kong" by "David Bordwell".
+fn confirmed(name: &str, front: &[String]) -> (Option<String>, Option<String>) {
+    let runs: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).map(letters).collect();
+    let lines: Vec<&str> = front.iter().take(3).flat_map(|page| page.lines()).map(str::trim).collect();
+    let find = |run: &String| {
+        // A title can go over a few lines.
+        let starts = (0..lines.len().min(60)).flat_map(|at| (1..=3).map(move |count| at..at + count));
+        let texts = starts.filter_map(|range| Some(lines.get(range)?.join(" ")));
+        texts.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).find(|text| {
+            let words: Vec<&str> = text.split(' ').collect();
+            // Letters set apart say nothing of where the words are.
+            let is_words =
+                words.len() > 1 && words.iter().filter(|w| w.chars().count() == 1).count() * 3 <= words.len();
+            is_words && letters(text) == *run
+        })
+    };
+    let mut found = runs.iter().filter(|run| run.len() >= 8).filter_map(find);
+    let title = found.next();
+    (title, found.find(|t| !people(t).is_empty()))
 }
 
 /// A title in capitals as the file's name writes it, if it does.
@@ -256,6 +270,7 @@ fn front_matter(pdf: &Pdf) -> Vec<String> {
 #[derive(Default)]
 struct Text {
     text: String,
+    /// Where the last letter ended.
     last: Option<(f64, f64)>,
 }
 
@@ -267,10 +282,20 @@ impl<'a> Device<'a> for Text {
                 // Along the line and across it, whichever way that runs: a page can be on its side.
                 let (dx, dy, length) = (x - last_x, y - last_y, a.hypot(b).max(f64::MIN_POSITIVE));
                 let (along, across) = ((dx * a + dy * b) / length, (dy * a - dx * b) / length);
-                let gap = if across.abs() > 3.0 { Some('\n') } else { (along > 14.0).then_some(' ') };
+                // Letters are drawn in thousandths of their size.
+                let gap = match (across.abs() / length > 400.0, along / length) {
+                    (true, _) => Some('\n'),
+                    (_, along) if !(-1000.0..=160.0).contains(&along) => Some(' '),
+                    _ => None,
+                };
                 self.text.extend(gap);
             }
-            self.last = Some((x, y));
+            // Some files don't say how wide their letters are. Most are no wider than this.
+            let wide = match &**glyph {
+                Glyph::Outline(outline) => outline.advance_width().filter(|w| *w > 0.0).map_or(750.0, f64::from),
+                Glyph::Type3(_) => 0.0,
+            };
+            self.last = Some((x + a * wide, y + b * wide));
             match glyph.as_unicode() {
                 Some(BfString::Char(c)) => self.text.push(c),
                 Some(BfString::String(s)) => self.text.push_str(&s),
@@ -468,6 +493,14 @@ mod tests {
         let meta = metadata("", "", 721, &["A title".into(), page.into(), more]);
         assert_eq!((meta[id::ISBN].len(), get(&meta, id::YEAR), item_type(&meta)), (3, "2013".into(), ItemType::Book));
         assert_eq!(item_type(&metadata("A Paper", "", 18, &[])), ItemType::Document);
+    }
+
+    #[test]
+    fn the_first_pages_put_the_spaces_back_in_a_name() {
+        let front = ["Planet\nHong Kong\nPopular Cinema and the\nArt of Entertainment\n\nDavid Bordwell".to_owned()];
+        let (title, author) = confirmed("planethongkong-davidbordwell-110111", &front);
+        assert_eq!((title.as_deref(), author.as_deref()), (Some("Planet Hong Kong"), Some("David Bordwell")));
+        assert_eq!(confirmed("scan0001", &front), (None, None));
     }
 
     #[test]

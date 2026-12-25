@@ -20,6 +20,7 @@ use app::{App, Cell, Panel};
 use prefs::Prefs;
 use rune::AppSpec;
 use veta_core::Library;
+use veta_core::item::Item;
 use veta_core::online::Titles;
 use veta_core::property::ItemType;
 use veta_core::query::{Condition, GroupBy, Layout, Node, Operator};
@@ -89,6 +90,25 @@ fn main() {
             }),
             ("show", |s| scene_series(s, ItemType::Show)),
             ("comic", |s| scene_series(s, ItemType::Comic)),
+            ("book", |s| {
+                app::films::connect_for_show(s);
+                let has_original = |i: &&Item| i.item_type == ItemType::Book && !i.value("original_title").is_none();
+                if let Some(id) = s.library.items().iter().find(has_original).map(|i| i.id) {
+                    s.show_item(id);
+                }
+            }),
+            // This needs two copies of something.
+            ("merge", |s| {
+                app::films::connect_for_show(s);
+                let has_copy = |i: &&Item| {
+                    i.film().is_some() && s.library.look_alikes(i).iter().any(|other| other.film().is_none())
+                };
+                let found = s.library.items().iter().rfind(has_copy).map(|i| i.id);
+                if let Some(id) = found {
+                    s.show_item(id);
+                    s.merger = Some(app::Merger { item: id, input: Default::default() });
+                }
+            }),
             // PDFs, as books and as documents.
             ("pdfs", |s| {
                 scene_view(s, 1);
