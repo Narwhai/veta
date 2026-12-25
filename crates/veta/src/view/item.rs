@@ -17,7 +17,8 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     let has_poster = item.film().is_some_and(|f| f.poster.is_some());
     let ratio =
         image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0).map(|(w, h)| w as f32 / h as f32);
-    let usual = match (is_heard, is_read || has_poster) {
+    let is_square = is_heard || item.item_type == ItemType::Game;
+    let usual = match (is_square, is_read || has_poster) {
         (true, _) => 1.0,
         (_, true) => 2.0 / 3.0,
         _ => 16.0 / 9.0,
@@ -34,6 +35,7 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
         (true, ..) => "Read",
         (_, true, Some(_)) => "Open in Peri",
         (_, true, None) => "Play",
+        _ if item.item_type == ItemType::Game => "Play",
         _ => "Watch",
     };
     let next = s.next_part.filter(|_| item.is_series()).and_then(|id| s.library.item(id)).and_then(Item::label);

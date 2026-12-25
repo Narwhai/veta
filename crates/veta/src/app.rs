@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use rune::{FileDialogOptions, Live, PointerPress, TextEdit, Tx, Waker};
 use veta_core::item::{Item, ItemId};
-use veta_core::property::{ItemType, Property, PropertyId};
+use veta_core::property::{self, ItemType, Property, PropertyId};
 use veta_core::query::{Evaluated, Layout, Sort, View, ViewId, evaluate};
 use veta_core::scan::{self, Found, Stage};
 use veta_core::{Before, Library, Merged, RootId};
@@ -644,8 +644,9 @@ impl App {
         self.shown = evaluate(self.view(), self.library.catalog(), self.library.items(), &self.search.text);
         let types = &self.view().types;
         self.shape = match types.is_empty() {
-            false if types.iter().all(|t| t.is_heard()) => Shape::Square,
-            false if types.iter().all(|t| !t.is_read()) && !self.has_posters() => Shape::Wide,
+            // A game shows its icon.
+            false if types.iter().all(|t| t.is_heard() || *t == ItemType::Game) => Shape::Square,
+            false if types.iter().all(|t| t.is_watched()) && !self.has_posters() => Shape::Wide,
             _ => Shape::Portrait,
         };
         self.fit_columns();
@@ -869,6 +870,14 @@ impl App {
         let item = self.library.item(id).filter(|i| i.item_type.is_heard());
         let there = item.into_iter().flat_map(|i| &i.files).filter(|f| f.missing_since.is_none());
         let others = there.map(|f| f.path.clone()).filter(|p| p != path);
+        // A desktop hands what it has no app for to a browser, or does nothing.
+        let platform = self.library.item(id).filter(|i| i.item_type == ItemType::Game && !self.headless);
+        if let Some(game) = platform.filter(|_| !files::has_app(path)) {
+            let platform = game.value(property::id::PLATFORM).texts().first().cloned().unwrap_or("these".into());
+            return self.say(format!(
+                "No app here opens {platform} games. Once an emulator is the default app for its files, it opens from here."
+            ));
+        }
         // Headless runs don't start other apps.
         let opened = match self.peri.as_ref().filter(|_| item.is_some()) {
             _ if self.headless => Ok(()),

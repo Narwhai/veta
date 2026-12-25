@@ -419,6 +419,8 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     };
     let mut formats: Vec<String> =
         files.iter().filter_map(|f| f.path.extension()?.to_str()).map(str::to_uppercase).collect();
+    // A game that's a folder is known by one file in it.
+    formats.iter_mut().filter(|f| *f == "SFO").for_each(|f| *f = "Folder".into());
     formats.sort();
     formats.dedup();
     let folder = files.first().and_then(|f| f.path.parent()?.to_str());

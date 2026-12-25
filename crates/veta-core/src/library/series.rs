@@ -78,7 +78,9 @@ impl Library {
     /// what there was before. Someone who deletes it isn't given another.
     pub(super) fn welcome_kinds(&mut self, before: &HashSet<String>) -> Result<()> {
         let now = self.kinds()?;
-        for kind in [ItemType::Show, ItemType::Comic, ItemType::Document, ItemType::Album, ItemType::Audiobook] {
+        for kind in
+            [ItemType::Show, ItemType::Comic, ItemType::Document, ItemType::Album, ItemType::Audiobook, ItemType::Game]
+        {
             let is_new = now.contains(kind.code()) && !before.contains(kind.code());
             if is_new && !self.views.iter().any(|v| v.types.contains(&kind)) {
                 self.save_view(View::new(format!("{}s", kind.label()), [kind]))?;

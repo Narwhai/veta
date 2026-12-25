@@ -4,6 +4,7 @@ pub(crate) mod artwork;
 pub(crate) mod audio;
 mod comic;
 mod epub;
+pub(crate) mod game;
 pub(crate) mod language;
 mod name;
 mod pdf;
@@ -29,10 +30,13 @@ pub enum Format {
     Video,
     /// A song, or a part of an audiobook.
     Audio,
+    /// For a console.
+    Game,
 }
 
 impl Format {
-    /// What a file is, by its extension. `None` for the ones Veta doesn't keep.
+    /// What a file is, by its extension, and for games by its folders too. `None` for the ones Veta
+    /// doesn't keep.
     pub fn of(path: &Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
@@ -41,7 +45,7 @@ impl Format {
             "cbz" => Some(Format::Comic),
             e if VIDEOS.contains(&e) => Some(Format::Video),
             e if audio::EXTENSIONS.contains(&e) => Some(Format::Audio),
-            _ => None,
+            _ => game::is_game(path).then_some(Format::Game),
         }
     }
 }
@@ -62,13 +66,16 @@ pub fn read(path: &Path, format: Format) -> Result<Metadata, Failure> {
         Format::Comic => comic::read(path),
         Format::Video => video::read(path),
         Format::Audio => audio::read(path),
+        Format::Game => game::read(path),
     }
 }
 
 /// What a file is, what it says and what its name says, each only where it's to be trusted.
 /// `reading` is what [`read`] gave, if it did.
 pub fn describe(path: &Path, reading: Option<&Metadata>) -> (ItemType, Metadata, Metadata) {
-    let format = Format::of(path).unwrap_or(Format::Video);
+    // A disc is known by its folder, which may be the library's own and not in `path`.
+    let is_game = reading.is_some_and(|r| r.contains_key(id::PLATFORM));
+    let format = if is_game { Format::Game } else { Format::of(path).unwrap_or(Format::Video) };
     let mut file = reading.cloned().unwrap_or_default();
     if format == Format::Comic {
         let (guessed, name) = comic::guess(path);
@@ -80,6 +87,10 @@ pub fn describe(path: &Path, reading: Option<&Metadata>) -> (ItemType, Metadata,
         let written = file.get(id::TITLE).and_then(|t| pdf::uncapitalized(t.first()?, path));
         file.extend(written.map(|t| (id::TITLE.into(), vec![t])));
         return (pdf::item_type(&file), file, pdf::guess(path));
+    }
+    if format == Format::Game {
+        let (file, name) = game::describe(path, file);
+        return (ItemType::Game, file, name);
     }
     if format == Format::Audio {
         let item_type = audio::item_type(path, &file);
@@ -134,6 +145,7 @@ pub fn identity(item_type: ItemType, file: &Metadata, name: &Metadata) -> Vec<St
             ItemType::Audiobook => {
                 joined("audiobook", &[id::TITLE, id::AUTHOR]).or_else(|| joined("audiobook", &[id::TITLE]))
             }
+            ItemType::Game => return game::identity(file, name),
             ItemType::Show | ItemType::Video | ItemType::Audio => None,
         };
     if item_type == ItemType::Album {

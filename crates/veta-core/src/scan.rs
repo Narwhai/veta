@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::extract::{self, Failure, Format};
+use crate::extract::{self, Failure, Format, game};
 use crate::item::Metadata;
 use crate::library::RootId;
 
@@ -193,12 +193,15 @@ impl Walk<'_> {
             }
         };
         entries.sort_by_key(fs::DirEntry::file_name);
-        let format = |e: &fs::DirEntry| Format::of(Path::new(&e.file_name()));
+        if entries.iter().any(|e| e.file_name().to_str().is_some_and(game::is_named_in)) {
+            entries.retain(|e| e.file_name().to_str().is_some_and(game::is_named_in));
+        }
+        let format = |e: &fs::DirEntry| Format::of(&e.path());
         let has_songs = entries.iter().any(|e| format(e) == Some(Format::Audio));
         for entry in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
-                if Format::of(Path::new(&name)).is_some() {
+                if Format::of(&entry.path()).is_some() {
                     self.problems.push(format!("{}: its name isn't valid text", entry.path().display()));
                 }
                 continue;
@@ -212,7 +215,7 @@ impl Walk<'_> {
             if kind.is_dir() {
                 self.folder(&entry.path(), &path);
             } else if kind.is_file()
-                && let Some(format) = Format::of(Path::new(name))
+                && let Some(format) = Format::of(&entry.path())
                 && !(has_songs && is_of_album(name))
             {
                 match entry.metadata() {

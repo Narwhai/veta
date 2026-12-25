@@ -108,6 +108,7 @@ impl View {
             [ItemType::Volume] => vec![id::SERIES, id::SERIES_NUMBER, id::PAGES],
             [ItemType::Album] => vec![id::ARTIST, id::YEAR, id::GENRE],
             [ItemType::Audiobook] => vec![id::AUTHOR, id::NARRATOR, id::DURATION],
+            [ItemType::Game] => vec![id::PLATFORM, id::PUBLISHER, id::REGION],
             [ItemType::Audio] => vec![id::ARTIST, id::DURATION, id::ADDED],
             [ItemType::Movie | ItemType::Video] => vec![id::YEAR, id::DURATION, id::RESOLUTION],
             _ => vec![id::TYPE, id::YEAR, id::ADDED],

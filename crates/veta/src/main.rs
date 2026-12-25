@@ -102,6 +102,21 @@ fn main() {
                     scene_view(s, at);
                 }
             }),
+            ("games", |s| {
+                if let Some(at) = s.views.iter().position(|v| v.types == [ItemType::Game]) {
+                    scene_view(s, at);
+                    s.edit_view(|v| {
+                        let property = "platform".into();
+                        v.group_by = Some(GroupBy { property, direction: veta_core::query::Direction::Asc });
+                    });
+                }
+            }),
+            ("game", |s| {
+                let is_vita = |i: &&Item| i.item_type == ItemType::Game && i.value("serial").texts() == ["PCSB00455"];
+                if let Some(id) = s.library.items().iter().find(is_vita).map(|i| i.id) {
+                    s.show_item(id);
+                }
+            }),
             ("album", |s| {
                 let is_long = |i: &&Item| i.item_type == ItemType::Album && i.files.len() > 10;
                 if let Some(id) = s.library.items().iter().find(is_long).map(|i| i.id) {

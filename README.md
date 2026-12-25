@@ -32,6 +32,9 @@ cargo run --release -p veta
 - **Albums** are one card each, with their songs on their page, put together by their tags. They open
   in [Peri](https://github.com/Narwhai/peri) if you have it, and in your usual player otherwise.
   Audiobooks are told from music by their genre, their folder or `.m4b`.
+- **Games** for consoles are told by their files' endings, or by their folder for discs, named as
+  EmulationStation has them (`gba`, `psx`, `gc`). Updates, add-ons, BIOS files and saves are left out.
+  They open in the emulator your system has for them.
 - **An item's page** has its properties. Press a value to change it. An edited one can go back to
   what the file says, and the file itself is never touched. *Add property* takes one of yours or
   makes a new one.

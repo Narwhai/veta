@@ -20,6 +20,19 @@ pub fn open(path: &Path) -> Result<(), String> {
     launch(&mut cmd).map_err(|e| format!("Couldn't open {}: {e}", path.display()))
 }
 
+/// Whether the system has an app for a file. Only Linux can be asked; the others say so themselves.
+pub fn has_app(path: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let ask = |args: [&str; 2], last: &std::ffi::OsStr| {
+        let output = Command::new("xdg-mime").args(args).arg(last).stderr(Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()).filter(|s| !s.is_empty())
+    };
+    let Some(kind) = ask(["query", "filetype"], path.as_os_str()) else { return false };
+    kind != "application/octet-stream" && ask(["query", "default"], kind.as_ref()).is_some()
+}
+
 /// Opens the folder a file is in, selecting the file where the system can.
 pub fn reveal(path: &Path) -> Result<(), String> {
     let folder = path.parent().ok_or_else(|| format!("{} has no folder", path.display()))?;

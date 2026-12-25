@@ -260,7 +260,10 @@ impl Library {
                 id: FileId(row.get(3)?),
                 path: roots[&RootId(row.get(4)?)].join(&relative),
                 content: Fingerprint(row.get(8)?),
-                size: row.get::<_, i64>(6)? as u64,
+                size: match said.get(extract::game::WHOLE_SIZE).and_then(|v| v.first()?.parse().ok()) {
+                    Some(whole) => whole,
+                    None => row.get::<_, i64>(6)? as u64,
+                },
                 seconds: said.get(id::DURATION).and_then(|v| v.first()?.parse().ok()),
                 missing_since: row.get(7)?,
                 track: Track::of(&said, &name).filter(|_| Format::of(Path::new(&relative)) == Some(Format::Audio)),

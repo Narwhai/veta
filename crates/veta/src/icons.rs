@@ -42,6 +42,15 @@ line_icon!(
     "M12 9.5 A2.5 2.5 0 1 0 12 14.5 A2.5 2.5 0 1 0 12 9.5 Z"
 );
 line_icon!(AUDIOBOOK, "v-audiobook", "M4 19 V13 A8 8 0 0 1 20 13 V19", "M4 14 H8 V20 H4 Z", "M16 14 H20 V20 H16 Z");
+line_icon!(
+    GAME,
+    "v-game",
+    "M7 7 H17 A4.5 4.5 0 0 1 21.5 11.5 L21 17 A2.3 2.3 0 0 1 16.8 18 L15.5 15.5 H8.5 L7.2 18 A2.3 2.3 0 0 1 3 17 L2.5 11.5 A4.5 4.5 0 0 1 7 7 Z",
+    "M8 9.5 V13.5",
+    "M6 11.5 H10",
+    "M15.5 11.5 V11.6",
+    "M18 10.5 V10.6"
+);
 line_icon!(AUDIO, "v-audio", "M4 10 V14", "M8 7 V17", "M12 4 V20", "M16 8 V16", "M20 10 V14");
 line_icon!(
     EVERYTHING,

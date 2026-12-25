@@ -101,6 +101,7 @@ fn picks(s: &App, inner: f32, p: &Palette) -> Option<El> {
         ItemType::Comic => "Comics",
         ItemType::Album => "Albums",
         ItemType::Audiobook => "Audiobooks",
+        ItemType::Game => "Games",
         _ => "Movies",
     };
     let options: Vec<_> = s.home.pickable.iter().map(|&t| (t.code(), label(t), None)).collect();

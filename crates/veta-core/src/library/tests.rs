@@ -903,3 +903,36 @@ fn songs_are_one_album_and_say_together_what_it_is() {
     assert_eq!(library.item(album).unwrap().value(id::AUTHOR).texts(), ["billy woods"]);
     assert_eq!(scan(&mut library), Report::default());
 }
+
+#[test]
+fn a_game_is_listed_without_what_comes_with_it() {
+    let place = Place::new();
+    let files = [
+        "books/ROMs/gba/Drill Dozer (USA).gba",
+        "books/ROMs/gba/Drill Dozer (Europe).gba",
+        "books/ROMs/gba/Drill Dozer (USA).sav",
+        "books/ROMs/bios/gba_bios.gba",
+        "books/ROMs/psvita/Demon Gaze [PCSB00460]/app/PCSB00460/sce_sys/param.sfo",
+        "books/ROMs/psvita/Demon Gaze [PCSB00460]/app/PCSB00460/movie/opening.mp4",
+        "books/ROMs/psvita/Demon Gaze [PCSB00460]/app/PCSB00460/bgm.mp3",
+    ];
+    for file in files {
+        fs::create_dir_all(place.path(file).parent().unwrap()).unwrap();
+        fs::write(place.path(file), file).unwrap();
+    }
+    let mut library = place.library();
+    let games: Vec<_> = library
+        .items()
+        .iter()
+        .map(|i| (i.title(), i.item_type, i.value(id::PLATFORM).texts()[0].as_str(), i.files.len()))
+        .collect();
+    assert_eq!(
+        games,
+        [("Demon Gaze", ItemType::Game, "PlayStation Vita", 1), ("Drill Dozer", ItemType::Game, "Game Boy Advance", 2)]
+    );
+    let folder = "books/ROMs/psvita/Demon Gaze [PCSB00460]/app/PCSB00460";
+    let whole: usize = files.iter().filter(|f| f.starts_with(folder)).map(|f| f.len()).sum();
+    assert_eq!(library.items()[0].files[0].size, whole as u64, "all of its folder");
+    assert!(library.views().iter().any(|v| v.name == "Games"));
+    assert_eq!(scan(&mut library), Report::default());
+}

@@ -159,6 +159,7 @@ fn type_icon(t: ItemType) -> &'static Icon {
         ItemType::Album => &icons::ALBUM,
         ItemType::Audiobook => &icons::AUDIOBOOK,
         ItemType::Audio => &icons::AUDIO,
+        ItemType::Game => &icons::GAME,
     }
 }
 
@@ -176,6 +177,7 @@ fn byline(s: &App, item: &Item) -> String {
         ItemType::Album => vec![shown(id::ARTIST, Kind::List), shown(id::YEAR, Kind::Number)],
         ItemType::Audiobook => vec![shown(id::AUTHOR, Kind::List), shown(id::DURATION, Kind::Duration)],
         ItemType::Audio => vec![shown(id::ARTIST, Kind::List), shown(id::DURATION, Kind::Duration)],
+        ItemType::Game => vec![shown(id::PLATFORM, Kind::Text), shown(id::YEAR, Kind::Number)],
     };
     parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
 }
@@ -184,7 +186,7 @@ fn byline(s: &App, item: &Item) -> String {
 fn subjects<'a>(s: &'a App, item: &'a Item) -> Vec<Subject<'a>> {
     let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
     // A book's own cover is the one someone has, and a comic's first page is larger than any.
-    let has_own = item.item_type.is_read() || item.item_type.is_heard();
+    let has_own = !item.item_type.is_watched();
     let (poster, cover) = if has_own { (None, poster) } else { (poster, None) };
     let still = item.still.as_deref().map(|path| Subject::Film(path, Size::Still));
     // A series looks like its first volume.
@@ -234,7 +236,7 @@ fn ringed_artwork(s: &App, image: Option<Image>, item: &Item, ratio: f32, ring: 
     // shown whole, standing on the same line. A little is still cropped, so most are the same size.
     let size = image.as_ref().map(|i| i.pixels().size()).filter(|(w, h)| *w > 0 && *h > 0);
     let own = size.map(|(w, h)| w as f32 / h as f32).filter(|own| (own / ratio - 1.0).abs() > 0.08);
-    if let (Some(image), Some(own)) = (&image, own.filter(|_| item.item_type.is_read() || item.item_type.is_heard())) {
+    if let (Some(image), Some(own)) = (&image, own.filter(|_| !item.item_type.is_watched())) {
         let whole = el().key("whole").aspect_ratio(own).radius(4.0).pixels_fit(image.pixels(), SurfaceFit::Fill);
         let whole = if own > ratio { whole.w_full() } else { whole.h_full() }.children(ring);
         let faded = if s.library.is_available(item) { 1.0 } else { 0.4 };

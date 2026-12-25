@@ -22,6 +22,7 @@ pub fn read(path: &Path, format: Format) -> Result<Option<Vec<u8>>, Failure> {
         Format::Pdf => Ok(super::pdf::cover(path, FIT)?.and_then(|page| encode(page.into()))),
         Format::Comic => Ok(super::comic::cover(path)?.and_then(|page| shrink(&page))),
         Format::Video => still(path),
+        Format::Game => Ok(super::game::icon(path).and_then(encode)),
         Format::Audio => Ok(super::audio::cover(path)?.and_then(|cover| shrink(&cover))),
     }
 }

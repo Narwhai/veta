@@ -115,6 +115,20 @@ are.
 the one that was pressed first. Peri up to 0.1 opens a window with only those; later ones show the
 album in the library of the Peri that's running.
 
+## Games
+
+What a file is for comes from its ending where only one platform has it (`.gba`), and from the nearest
+folder with a platform's name where many do (`.iso`, `.chd`). What's inside has the last word: a Wii
+disc in the GameCube folder is a Wii game. A game kept as a folder, as on Vita and PS3, is known by its
+`param.sfo`, and nothing else in that folder is looked at.
+
+Titles are the file's name, read as dumps are named: "Last Story, The (Europe) (Rev 1)". The title
+inside is often shorter or in capitals, so it only lends its spelling ("Pokémon"), except in folders,
+whose files have no names worth reading. Codes tell copies apart from other games, but not on
+cartridges: fan-made games keep the code of the one they're made from.
+
+DS, 3DS and PSP games show their icons. Vita's are encrypted, and cartridges before the DS have none.
+
 ## Changing many things
 
 `Library::change` sets, adds to, takes from or resets one property on any number of items, and only
@@ -243,7 +257,7 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. Games. Calibre import.
+1. Covers and details for games. Calibre import.
 2. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
 3. The EPUB reader, below. Then comics, PDF and video.
