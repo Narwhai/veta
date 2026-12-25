@@ -2,6 +2,7 @@
 
 mod editor;
 pub mod films;
+pub mod graph;
 pub mod home;
 mod keys;
 mod managing;
@@ -26,6 +27,7 @@ use veta_core::{Before, Library, Merged, RootId};
 
 use crate::art::Art;
 use crate::files;
+use crate::graph::state::Graph;
 use crate::palette::{Appearance, Theme};
 use crate::prefs::{CARD_SIZE, CARD_SIZES, Prefs};
 
@@ -49,16 +51,18 @@ pub enum Tab {
     #[default]
     Home,
     Library,
+    Graph,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 2] = [Tab::Home, Tab::Library];
+    pub const ALL: [Tab; 3] = [Tab::Home, Tab::Library, Tab::Graph];
 
     /// The value saved in the preferences.
     pub fn id(self) -> &'static str {
         match self {
             Tab::Home => "home",
             Tab::Library => "library",
+            Tab::Graph => "graph",
         }
     }
 }
@@ -69,6 +73,8 @@ pub enum Page {
     /// The active view.
     View,
     Item(ItemId),
+    /// Who had a part in what.
+    Graph,
     /// Everything with something in common.
     Shelf(home::Shelf),
     /// Films that could be one of several.
@@ -214,6 +220,7 @@ pub struct App {
     /// the first is Home.
     history: Vec<Page>,
     pub home: home::Home,
+    pub graph: Graph,
     /// What comes next in the series that's open.
     pub next_part: Option<ItemId>,
     /// Whether something else looks like what's open.
@@ -274,6 +281,7 @@ impl App {
     pub fn new(library: Library, warnings: Vec<String>, prefs: Prefs) -> App {
         let views = library.views().to_vec();
         let active = views.iter().position(|v| Some(v.id) == prefs.view).unwrap_or(0);
+        let graph = Graph::new(prefs.graph.camera, prefs.graph.scope.clone());
         let mut app = App {
             library,
             prefs,
@@ -293,6 +301,7 @@ impl App {
             page: Page::View,
             history: Vec::new(),
             home: home::Home::new(),
+            graph,
             next_part: None,
             has_copies: false,
             toggled_seasons: Vec::new(),
@@ -338,8 +347,10 @@ impl App {
         }
         let titles = app.prefs.titles;
         app.keep(|l| l.set_titles(titles));
-        if app.prefs.tab == Tab::Home {
-            app.page = Page::Home;
+        match app.prefs.tab {
+            Tab::Home => app.page = Page::Home,
+            Tab::Library => {}
+            Tab::Graph => app.page = Page::Graph,
         }
         app.films.key = TextEdit::new(app.prefs.tmdb_key.clone());
         app.library_changed();
@@ -355,6 +366,8 @@ impl App {
         }
         self.waker = Some(waker);
         self.headless = headless;
+        // It waited for the thread that lays it out.
+        self.refresh_graph();
         self.peri = files::Peri::find();
         if !headless {
             self.shuffle_picks();
@@ -635,12 +648,18 @@ impl App {
         };
         self.history.retain(is_there);
         if !is_there(&self.page) {
-            let root = if self.tab() == Some(Tab::Home) { Page::Home } else { Page::View };
+            let root = match self.tab() {
+                Some(Tab::Home) => Page::Home,
+                Some(Tab::Graph) => Page::Graph,
+                _ => Page::View,
+            };
             self.page = self.history.pop().unwrap_or(root);
             self.editor = None;
         }
         self.picks_changed();
         self.home.update(&self.library);
+        self.graph.invalidate();
+        self.refresh_graph();
         self.update_next();
         self.refresh();
     }
@@ -742,6 +761,7 @@ impl App {
         match (&self.page, self.history.first()) {
             (Page::Settings, _) => None,
             (Page::Home, _) | (_, Some(Page::Home)) => Some(Tab::Home),
+            (Page::Graph, _) | (_, Some(Page::Graph)) => Some(Tab::Graph),
             _ => Some(Tab::Library),
         }
     }
@@ -753,7 +773,7 @@ impl App {
 
     /// Whether there's nothing to go back to.
     pub fn is_at_root(&self) -> bool {
-        matches!(self.page, Page::View | Page::Home) && self.history.is_empty()
+        matches!(self.page, Page::View | Page::Home | Page::Graph) && self.history.is_empty()
     }
 
     /// Shows a tab's first page, where it was left.
@@ -765,7 +785,9 @@ impl App {
         self.page = match tab {
             Tab::Home => Page::Home,
             Tab::Library => Page::View,
+            Tab::Graph => Page::Graph,
         };
+        self.refresh_graph();
         self.restore_scroll(tx);
         if self.prefs.tab != tab {
             self.prefs.tab = tab;
@@ -819,6 +841,7 @@ impl App {
         self.close_editor();
         self.stop_finding();
         self.page = self.history.pop().unwrap_or(Page::View);
+        self.refresh_graph();
         self.update_next();
         self.restore_scroll(tx);
     }
@@ -1003,10 +1026,11 @@ pub fn selected_text(text: &str) -> TextEdit {
 }
 
 /// `AppSpec::poll`: takes what other threads have done, and what's due.
-pub fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.drain_scan();
     changed |= s.drain_films(tx);
     changed |= s.drain_people();
+    changed |= s.poll_graph(now, tx);
     changed |= s.art.as_ref().is_some_and(Art::drain);
     match s.unsaved_since.map(|at| SAVE_AFTER.saturating_sub(at.elapsed())) {
         Some(Duration::ZERO) => s.save_views(),

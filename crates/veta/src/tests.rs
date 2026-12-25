@@ -1047,3 +1047,66 @@ fn a_view_of_everyone_is_made_once() {
     assert!(!names(&app).contains(&"People".to_owned()));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_graph_joins_people_to_what_they_made() {
+    let mut w = Window::over(&[
+        "Alien (Ridley Scott, 1979).mkv",
+        "Blade Runner (Ridley Scott, 1982).mkv",
+        "Heat (Michael Mann, 1995).mkv",
+    ]);
+    w.key_with(Mods::CMD, Key::Command('3'));
+    assert_eq!((&w.app().page, w.app().tab()), (&Page::Graph, Some(Tab::Graph)));
+    let names = |w: &Window| w.app().graph.model.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&w), ["Ridley Scott", "Blade Runner", "Alien"], "only who joins two things");
+    let at = |w: &Window, name: &str| -> (f32, f32) {
+        let g = &w.app().graph;
+        let i = g.model.nodes.iter().position(|n| n.name == name).unwrap();
+        let [x, y] = g.screen(g.cam(), g.world[i]);
+        let canvas = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("graph-canvas")).unwrap().rect;
+        (canvas[0] + x, canvas[1] + y)
+    };
+    let press = |w: &mut Window, (x, y): (f32, f32)| {
+        w.rt.pointer_move(x, y);
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_up(x, y);
+        w.settle();
+    };
+
+    // Pressing one opens it, and Back returns.
+    let scott = at(&w, "Ridley Scott");
+    press(&mut w, scott);
+    let id = w.app().library.people().iter().find(|p| p.title() == "Ridley Scott").unwrap().id;
+    assert_eq!((&w.app().page, w.app().tab()), (&Page::Item(id), Some(Tab::Graph)));
+    w.click("back");
+    assert_eq!(w.app().page, Page::Graph);
+
+    // One that's dragged stays where it's dropped.
+    let (x, y) = at(&w, "Alien");
+    w.rt.pointer_down(x, y);
+    for step in 1..=10 {
+        w.rt.pointer_move(x + step as f32 * 6.0, y + step as f32 * 4.0);
+        w.rt.frame(1.0 / 60.0);
+    }
+    w.rt.pointer_up(x + 60.0, y + 40.0);
+    for _ in 0..300 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    assert!(w.app().graph.drag.is_none());
+    let alien = w.app().graph.model.nodes.iter().position(|n| n.name == "Alien").unwrap();
+    assert!(w.app().graph.pinned[alien]);
+    let (nx, ny) = at(&w, "Alien");
+    assert!((nx - x - 60.0).abs() < 2.0 && (ny - y - 40.0).abs() < 2.0, "{:?}", (nx - x, ny - y));
+
+    w.click("graph-find");
+    w.type_text("blade");
+    let picked = w.app().graph.selected.map(|i| w.app().graph.model.nodes[i].name.clone());
+    assert_eq!(picked.as_deref(), Some("Blade Runner"));
+    w.key(Key::Escape);
+    w.click("graph-scope-everyone");
+    assert_eq!(names(&w).len(), 5);
+    w.click("graph-part-director");
+    assert!(names(&w).is_empty() && w.has("graph-empty") && w.has("graph-part-director"));
+    w.click("graph-part-director");
+    assert_eq!(names(&w).len(), 5);
+}

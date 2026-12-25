@@ -7,6 +7,7 @@ use veta_core::online::{Service, Titles};
 use veta_core::query::ViewId;
 
 use crate::app::Tab;
+use crate::app::graph::Saved;
 use crate::palette::{Appearance, Theme};
 
 /// How wide cards aim to be in a grid that hasn't its own size, in points.
@@ -23,6 +24,8 @@ pub struct Prefs {
     asked: [Option<bool>; 3],
     /// Which title films go by.
     pub titles: Titles,
+    /// Where the graph looks, and what it shows.
+    pub graph: Saved,
     /// Whether a view of everyone was made once.
     pub people: bool,
     /// Someone's own key for TMDB, empty without one.
@@ -51,9 +54,21 @@ impl Prefs {
         let tab = text("tab").and_then(|id| Tab::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
         let asked = Service::ALL.map(|s| text(service_key(s)).map(|on| on == "on"));
         let people = text("people").is_some();
+        let graph = text("graph").map(|line| Saved::read(&line)).unwrap_or_default();
         let tmdb_key = text("tmdb_key").unwrap_or_default();
         let titles = text("titles").and_then(|id| Titles::ALL.into_iter().find(|t| t.id() == id)).unwrap_or_default();
-        Prefs { tab, titles, theme, appearance: appearance.unwrap_or_default(), view, asked, people, tmdb_key, store }
+        Prefs {
+            tab,
+            titles,
+            theme,
+            appearance: appearance.unwrap_or_default(),
+            view,
+            asked,
+            graph,
+            people,
+            tmdb_key,
+            store,
+        }
     }
 
     /// Whether a service is asked, once someone has said.
@@ -76,6 +91,7 @@ impl Prefs {
         }
         entries.push(("titles", self.titles.id().to_owned()));
         entries.extend(self.people.then(|| ("people", "welcomed".to_owned())));
+        entries.push(("graph", self.graph.line()));
         entries.push(("tmdb_key", self.tmdb_key.clone()));
         for (key, value) in entries {
             if let Err(e) = self.store.set(key, &Json::String(value)) {

@@ -3,6 +3,7 @@
 mod content;
 mod films;
 mod filters;
+mod graph;
 mod header;
 mod home;
 mod item;
@@ -57,6 +58,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         (Page::Item(_), Some(found)) => item::page(s, found, &p, &kit, &mut layer),
         (Page::Settings, _) => settings::page(s, &p, &kit),
         (Page::Home, _) => home::page(s, &p, cx),
+        (Page::Graph, _) => graph::page(s, &p, &kit, &mut layer),
         (Page::Shelf(shelf), _) => home::shelf_page(s, shelf, &p, cx),
         (Page::Matches, _) => films::matches_page(s, &p, &kit),
         (Page::Picked, _) => picking::page(s, &p, &kit, &mut layer),
@@ -342,6 +344,7 @@ fn button(key: impl Into<String>, glyph: &'static Icon, label: &str, main: bool,
 fn back_button(s: &App, p: &Palette) -> El {
     let to = match s.previous() {
         Some(Page::Home) => "Home".to_owned(),
+        Some(Page::Graph) => "Graph".to_owned(),
         Some(Page::Settings) => "Settings".to_owned(),
         Some(Page::Matches) => "To check".to_owned(),
         Some(Page::Picked) => format!("{} items", s.picked.len()),

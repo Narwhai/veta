@@ -32,6 +32,13 @@ cargo run --release -p veta
 - **Albums** are one card each, with their songs on their page, put together by their tags. They open
   in [Peri](https://github.com/Narwhai/peri) if you have it, and in your usual player otherwise.
   Audiobooks are told from music by their genre, their folder or `.m4b`.
+- **People** are everyone your books, films and albums name. Press a name to see all they did, whatever
+  it was, and who they often did it with. Give them a rating, notes or your own properties. Two names
+  for one person can be joined with *Merge…*, and right-clicking something on their page says it's by
+  a namesake. The *People* view filters, sorts and groups them like anything else.
+- **The Graph tab** joins people to what they had a part in, so what's by the same people sits
+  together. It starts with those who had a part in two things or more. Turn types and parts on and
+  off, drag to arrange, and press anything to open it.
 - **Games** for consoles are told by their files' endings, or by their folder for discs, named as
   EmulationStation has them (`gba`, `psx`, `gc`). Updates, add-ons, BIOS files and saves are left out.
   They open in the emulator your system has for them.
@@ -61,7 +68,7 @@ cargo run --release -p veta
 - **Two copies** of the same thing become one with *Merge…* on its page, which first shows what looks
   alike. Only Veta's list changes, never the files. A file can be given its own page again.
 - **Keys:** arrows move through a view, Enter opens an item's page and Space picks it. `/` or Ctrl+F searches,
-  Ctrl+O opens the file, Escape goes back. Ctrl+1 and Ctrl+2 switch tabs.
+  Ctrl+O opens the file, Escape goes back. Ctrl+1 to Ctrl+3 switch tabs.
 
 There's a command-line tool for the same library, too:
 

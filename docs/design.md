@@ -129,6 +129,30 @@ cartridges: fan-made games keep the code of the one they're made from.
 
 DS, 3DS and PSP games show their icons. Vita's are encrypted, and cartridges before the DS have none.
 
+## People
+
+A person is an item, of the type *Person*, so properties, views, merging and picking several work on
+them as on anything else. They're worked out each time from the names on things, in memory, after
+the things (`Library::items` is the things, `people` everyone, `all` both). 600 things name 1,800
+people, which takes a few milliseconds. Views without types leave them out, as they do episodes.
+
+Someone's id is made from their name, so it's the same each time without being stored. The first edit
+stores a row. What's in it:
+
+- `same_as`: other names that are theirs. Names are compared without case, accents or punctuation, so
+  only what's written another way needs this: 村田沙耶香, or Murata Sayaka
+- `apart`: things that name a namesake instead
+- the edits any item can have
+
+TMDB numbers people, so one name with two numbers is two people without anyone saying so. The number
+also brings a picture. More about someone (when they were born, their story) is asked for when their
+page is opened, and not before: nobody needs 1,800 requests. It's kept as long as films are.
+
+**The graph** is people joined to things, and not to each other: "acted together" would be a line
+between every two of a cast. Peri's layout, dragging and drawing are used as they were (`graph/`).
+Only people with a part in two things or more are shown at first. The rest hang off one thing and
+say nothing. Leaving a type or a part out builds it again without it, since who joins what changes.
+
 ## Changing many things
 
 `Library::change` sets, adds to, takes from or resets one property on any number of items, and only
@@ -235,7 +259,7 @@ to an AI.
 
 ## The app
 
-There are two tabs, Home and Library, and later Graph. A page belongs to the tab it was opened from
+There are three tabs, Home, Library and Graph. A page belongs to the tab it was opened from
 and goes back there; the sidebar of views is the Library's alone. Settings are in neither.
 
 Veta hands files to other apps, so it can't know what was watched or read. It keeps the time of each
@@ -243,7 +267,7 @@ opening in `openings`, which nothing could work out later, and leaves the status
 something* offers what has no status or is planned, and was never opened.
 
 Home's lists lead to a shelf: everything with one director, genre, country or decade, which can be
-made into a view. Shelves of people become their pages once people are records.
+made into a view. A list of people leads to their pages instead.
 
 It holds a `Library` and draws from it. Scans and pictures run on threads that hand back results the
 window takes when it's woken, so nothing waits for a disk. A view being changed is shown at once and
@@ -257,10 +281,10 @@ books and most of it has no poster, and otherwise everything else is cropped to 
 
 In the order planned:
 
-1. Covers and details for games. Calibre import.
-2. The Graph tab, and people as records, so one person can be an author, a director and a composer.
-   Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
-3. The EPUB reader, below. Then comics, PDF and video.
+1. The EPUB reader, below. Then comics, PDF and video.
+2. Calibre import.
+3. Covers and details for games. libretro has covers on GitHub and needs no key; IGDB knows more, but
+   each person would need a key of their own.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading
 positions will belong to the file, since copies differ, and be stored with the text around them so

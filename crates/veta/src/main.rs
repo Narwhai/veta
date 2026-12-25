@@ -6,6 +6,7 @@
 mod app;
 mod art;
 mod files;
+mod graph;
 mod icons;
 mod palette;
 mod prefs;
@@ -108,6 +109,25 @@ fn main() {
                 });
                 if let Some(id) = most.map(|p| p.id) {
                     s.show_item(id);
+                }
+            }),
+            ("graph", |s| {
+                app::films::connect_for_show(s);
+                s.page = app::Page::Graph;
+                s.library_changed();
+            }),
+            // Up close, on whoever's joined to most.
+            ("graph-close", |s| {
+                app::films::connect_for_show(s);
+                s.page = app::Page::Graph;
+                s.library_changed();
+                let directors = s.library.people().iter().filter_map(|p| p.person.as_ref().map(|d| (p, d)));
+                let of = |works: &[(&str, _)]| works.iter().filter(|(part, _)| *part == "director").count();
+                let most = directors.filter(|(_, d)| d.works.iter().any(|(p, _)| *p == "composer"));
+                if let Some((person, _)) = most.max_by_key(|(_, d)| of(&d.works)) {
+                    let at = s.graph.model.nodes.iter().position(|n| n.id == person.id);
+                    s.graph.set_viewport([1400.0, 800.0]);
+                    at.into_iter().for_each(|at| s.graph.centre_on(at, 1.25));
                 }
             }),
             ("people", |s| {

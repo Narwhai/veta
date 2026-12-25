@@ -60,6 +60,7 @@ fn tabs(s: &App, p: &Palette) -> El {
         let (key, glyph, label, help) = match tab {
             Tab::Home => ("home-tab", &icons::HOUSE, "Home", "What's new, and what to pick (Ctrl+1)"),
             Tab::Library => ("library-tab", &icons::LIBRARY, "Library", "Your views (Ctrl+2)"),
+            Tab::Graph => ("graph-tab", &icons::GRAPH, "Graph", "Who had a part in what (Ctrl+3)"),
         };
         let (on, hue) = (active == Some(tab), p.tabs[tab as usize]);
         let mut folder = row()

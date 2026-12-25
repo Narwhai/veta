@@ -4,6 +4,7 @@
 use rune::Color;
 use rune::color::srgb_decode;
 use serde::{Deserialize, Serialize};
+use veta_core::property::ItemType;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -30,8 +31,8 @@ pub struct Palette {
     pub selected: Color,
     /// The track behind a segmented control's options, and their hover.
     pub track: Color,
-    /// The Home and Library tabs' icons.
-    pub tabs: [Color; 2],
+    /// The Home, Library and Graph tabs' icons.
+    pub tabs: [Color; 3],
 }
 
 /// `0xRRGGBB` in sRGB to Rune's linear colour.
@@ -41,6 +42,24 @@ fn rgb(hex: u32) -> Color {
 }
 
 impl Palette {
+    /// A type's own colour, for telling things apart on the graph.
+    pub fn of_type(&self, item_type: ItemType) -> Color {
+        let (dark, light) = match item_type {
+            ItemType::Movie => (0x60a5fa, 0x2563eb),
+            ItemType::Show | ItemType::Episode => (0x22d3ee, 0x0e7490),
+            ItemType::Video => (0x818cf8, 0x4f46e5),
+            ItemType::Book => (0xf59e0b, 0xb45309),
+            ItemType::Audiobook => (0xfcd34d, 0xa16207),
+            ItemType::Document => (0x94a3b8, 0x475569),
+            ItemType::Comic | ItemType::Volume => (0xf472b6, 0xbe185d),
+            ItemType::Album => (0x34d399, 0x047857),
+            ItemType::Audio => (0xa3e635, 0x4d7c0f),
+            ItemType::Game => (0xc084fc, 0x7e22ce),
+            ItemType::Person => (0xa1a1aa, 0x52525b),
+        };
+        rgb(if self.dark { dark } else { light })
+    }
+
     /// A list value's chip colours: (fill, text), for every List property.
     pub fn list_chip(&self) -> (Color, Color) {
         // Lift the dark-mode label so it stays readable over the tinted fill.
@@ -66,7 +85,7 @@ impl Palette {
                 on_accent: rgb(0x0b0b0c),
                 selected: rgb(0x599b94),
                 track: rgb(0x2e3134),
-                tabs: [rgb(0xc7693c), rgb(0x3d85f3)],
+                tabs: [rgb(0xc7693c), rgb(0x3d85f3), rgb(0x9560fd)],
             }
         } else {
             Palette {
@@ -84,7 +103,7 @@ impl Palette {
                 on_accent: Color::WHITE,
                 selected: rgb(0x2a6e67),
                 track: rgb(0xc0c4c9),
-                tabs: [rgb(0xa34918), rgb(0x155fca)],
+                tabs: [rgb(0xa34918), rgb(0x155fca), rgb(0x8000fa)],
             }
         }
     }
@@ -108,7 +127,7 @@ impl Palette {
                 on_accent: bg,
                 selected: rgb(0x98a71e),
                 track: rgb(0x424241),
-                tabs: [rgb(0x889601); 2],
+                tabs: [rgb(0x889601); 3],
             }
         } else {
             let bg = rgb(0xf7f3eb);
@@ -127,7 +146,7 @@ impl Palette {
                 on_accent: bg,
                 selected: rgb(0x515a06),
                 track: rgb(0xb5b5b3),
-                tabs: [rgb(0x5f6909); 2],
+                tabs: [rgb(0x5f6909); 3],
             }
         }
     }
@@ -155,7 +174,7 @@ impl Palette {
                 on_accent: bg,
                 selected,
                 track: rgb(0x747474),
-                tabs: [rgb(0x24c8b7), accent],
+                tabs: [rgb(0x24c8b7), accent, selected],
             }
         } else {
             let bg = rgb(0xfffaf6);
@@ -176,7 +195,7 @@ impl Palette {
                 on_accent: bg,
                 selected,
                 track: rgb(0x94918d),
-                tabs: [rgb(0x00786f), accent],
+                tabs: [rgb(0x00786f), accent, selected],
             }
         }
     }

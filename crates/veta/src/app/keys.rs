@@ -24,6 +24,8 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             Page::View if s.is_picking() => s.stop_picking(),
             Page::View if !s.search.text.is_empty() => s.clear_search(),
+            Page::Graph if s.graph.drag.is_some() => s.graph.cancel_drag(),
+            Page::Graph if s.graph.selected.is_some() => s.graph_unpick(),
             _ if s.is_at_root() => return false,
             _ => s.go_back(tx),
         }
@@ -40,7 +42,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.search.focused = true;
         return true;
     }
-    for (key, tab) in ['1', '2'].into_iter().zip(Tab::ALL) {
+    for (key, tab) in ['1', '2', '3'].into_iter().zip(Tab::ALL) {
         if ev.is_command(key) {
             s.show_tab(tab, tx);
             return true;
