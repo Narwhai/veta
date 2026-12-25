@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::item::Source;
-use crate::online::{Aired, Answer, Credit, Film, Lookup, Match, Role, Season, Titles};
+use crate::online::{Aired, Answer, Credit, Film, Lookup, Match, Role, Season, Titles, Work};
 use crate::property::id;
 use crate::query::{Condition, Node, Operator, evaluate};
 use crate::value::Value;
@@ -494,7 +494,7 @@ fn what_a_person_says_about_a_match_stays() {
     library.answer(&[(mine.clone(), Answer::Sure(Box::new(a.clone())))]).unwrap();
     assert_eq!(matched(&library), Match::Film { film: b.clone().into(), chosen: true });
     // Fetched again.
-    let again = Lookup { tmdb: Some(2), ..mine.clone() };
+    let again = Lookup { known: Some(2), ..mine.clone() };
     library.answer(&[(again.clone(), Answer::Sure(Box::new(b.clone())))]).unwrap();
     assert!(matches!(matched(&library), Match::Film { chosen: true, .. }));
     // TMDB has dropped it.
@@ -519,7 +519,7 @@ fn films_are_fetched_again_before_they_have_to_go() {
     let story_film = Answer::Sure(Box::new(film(77, "Taipei Story", "Edward Yang")));
     library.answer_at(&[(story.clone(), story_film), (mahjong.clone(), Answer::Nothing)], now - 170 * DAY).unwrap();
     let due = |l: &Library, days: i64| {
-        l.due_at(now - 170 * DAY + days * DAY).unwrap().into_iter().map(|l| (l.title, l.tmdb)).collect::<Vec<_>>()
+        l.due_at(now - 170 * DAY + days * DAY).unwrap().into_iter().map(|l| (l.title, l.known)).collect::<Vec<_>>()
     };
     assert_eq!(due(&library, 20), []);
     assert_eq!(due(&library, 40), [("Mahjong".to_owned(), None)], "it may have been added since");
@@ -537,7 +537,7 @@ fn films_are_fetched_again_before_they_have_to_go() {
     let item = library.item(story.item).unwrap();
     assert_eq!((item.title(), item.value(id::TMDB)), ("Taipei Story", &text("77")));
     assert_eq!((item.value(id::YEAR), item.value(id::DIRECTOR)), (&Value::Number(1986.0), &Value::None));
-    assert_eq!(lookup(&library, "Taipei Story").tmdb, Some(77));
+    assert_eq!(lookup(&library, "Taipei Story").known, Some(77));
 }
 
 #[test]
@@ -690,7 +690,7 @@ fn a_matched_show_names_its_episodes() {
     };
     let season = |number, episodes| Season { number, count: 2, episodes };
     let mut found = film(7, "Blossoms Shanghai", "Nobody");
-    (found.is_show, found.original_title) = (true, "繁花".into());
+    (found.work, found.original_title) = (Work::Show, "繁花".into());
     found.seasons = vec![season(1, Some(vec![aired(1, "Episode 1"), aired(2, "The Hotel")])), season(2, None)];
     library.answer(&[(show.clone(), Answer::Sure(Box::new(found.clone())))]).unwrap();
     assert_eq!(
@@ -699,10 +699,10 @@ fn a_matched_show_names_its_episodes() {
     );
     let hotel = find(&library, "The Hotel");
     assert_eq!((hotel.still.as_deref(), hotel.source(id::TITLE)), (Some("/2.jpg"), Some(Source::Online)));
-    assert!(find(&library, "Blossoms Shanghai").film().is_some_and(|f| f.is_show));
-    assert_eq!(lookup(&library, "Blossoms Shanghai").tmdb, Some(7), "its second season hasn't been fetched");
+    assert!(find(&library, "Blossoms Shanghai").film().is_some_and(|f| f.work == Work::Show));
+    assert_eq!(lookup(&library, "Blossoms Shanghai").known, Some(7), "its second season hasn't been fetched");
     found.seasons[1].episodes = Some(vec![aired(1, "Back")]);
-    library.answer(&[(Lookup { tmdb: Some(7), ..show.clone() }, Answer::Sure(Box::new(found)))]).unwrap();
+    library.answer(&[(Lookup { known: Some(7), ..show.clone() }, Answer::Sure(Box::new(found)))]).unwrap();
     assert!(library.due().unwrap().is_empty());
     assert!(library.choose(show.item, &film(8, "A Film", "Someone")).is_err());
     library.set_titles(Titles::Original).unwrap();

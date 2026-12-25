@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::online::{Film, Match, Titles};
+use crate::online::{Film, Match, Titles, Work};
 use crate::property::{Catalog, ItemType, PropertyId, id};
 use crate::scan::Fingerprint;
 use crate::value::{PartialDate, Value, natural, text_key};
@@ -323,7 +323,7 @@ fn computed(files: &[File], parts: &Parts) -> Metadata {
     set(id::FOLDER, folder.map(str::to_owned).into_iter().collect());
     set(id::SIZE, vec![files.iter().map(|f| f.size).sum::<u64>().to_string()]);
     set(id::FILES, vec![files.len().to_string()]);
-    if parts.item_type.is_on_tmdb() {
+    if Work::of(parts.item_type).is_some() {
         set(id::MATCH, vec![parts.matched.label().into()]);
     }
     out

@@ -16,7 +16,7 @@ const SEARCHES: usize = 4;
 /// Looks up which film something is.
 pub(super) fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
     let by_imdb = || item.imdb.as_deref().map_or(Ok(None), |imdb| tmdb.by_imdb(imdb, item.kind));
-    let known = match item.tmdb {
+    let known = match item.known {
         Some(id) => Some(id),
         None => by_imdb()?,
     };
@@ -315,7 +315,7 @@ fn name_keys(name: &str) -> Vec<String> {
     out
 }
 
-fn alike(a: &str, b: &str) -> Alike {
+pub(super) fn alike(a: &str, b: &str) -> Alike {
     if a.is_empty() || b.is_empty() {
         return Alike::Different;
     }
@@ -348,7 +348,7 @@ fn distance(a: &str, b: &str) -> usize {
 
 /// Whether two names are one person's, whichever way round they're written. A letter may differ in
 /// a long one: "Joaquím Jordà" is also "Joaquín Jordá".
-fn same_person(a: &str, b: &str) -> bool {
+pub(super) fn same_person(a: &str, b: &str) -> bool {
     let sorted = |name: &str| {
         let mut parts = name_parts(name);
         parts.sort();
@@ -359,7 +359,7 @@ fn same_person(a: &str, b: &str) -> bool {
 }
 
 /// Letters and digits only, without case, accents or a leading article.
-fn key(text: &str) -> String {
+pub(super) fn key(text: &str) -> String {
     let lower = text.trim().to_lowercase();
     let bare = ["the ", "a ", "an ", "le ", "la ", "les ", "el ", "los ", "las ", "der ", "die ", "das ", "il "]
         .iter()
@@ -492,18 +492,8 @@ mod tests {
     }
 
     fn item(title: &str, year: Option<u32>, lengths: &[f64]) -> Lookup {
-        Lookup {
-            item: ItemId::new(),
-            kind: ItemType::Movie,
-            episodes: vec![],
-            title: title.into(),
-            year,
-            lengths: lengths.to_vec(),
-            directors: vec![],
-            places: vec![],
-            imdb: None,
-            tmdb: None,
-        }
+        let lengths = lengths.to_vec();
+        Lookup { title: title.into(), year, lengths, ..Lookup::empty(ItemId::new(), ItemType::Movie) }
     }
 
     fn answer(item: &Lookup, films: &[Film]) -> Answer {

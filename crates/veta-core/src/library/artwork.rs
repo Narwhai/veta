@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{Result, schema, unix_now};
 use crate::extract::{Failure, Format, artwork};
 use crate::item::File;
-use crate::online::{Size, Tmdb};
+use crate::online::{Online, Size};
 
 /// The store of pictures. Making one can take a second, so use it off the main thread.
 pub struct Artwork {
@@ -19,15 +19,15 @@ impl Artwork {
         Ok(Artwork { cache: schema::open_cache(dir)? })
     }
 
-    /// A film's picture that was fetched before: `Some(None)` when TMDB has none by that path.
+    /// A picture that was fetched before: `Some(None)` when there's none by that path.
     pub fn fetched(&self, path: &str, size: Size) -> Result<Option<Option<Vec<u8>>>> {
         let sql = "SELECT image FROM pictures WHERE path = ? AND size = ?";
         Ok(self.cache.query_row(sql, params![path, size.code()], |r| r.get(0)).optional()?)
     }
 
-    /// Gets a film's picture from TMDB and keeps it.
-    pub fn fetch(&self, tmdb: &Tmdb, path: &str, size: Size) -> Result<Option<Vec<u8>>> {
-        let image = tmdb.picture(path, size)?;
+    /// Gets a picture from its source and keeps it.
+    pub fn fetch(&self, online: &Online, path: &str, size: Size) -> Result<Option<Vec<u8>>> {
+        let Some(image) = online.picture(path, size)? else { return Ok(None) };
         self.cache.execute(
             "INSERT OR REPLACE INTO pictures(path, size, fetched, image) VALUES (?,?,?,?)",
             params![path, size.code(), unix_now(), image],

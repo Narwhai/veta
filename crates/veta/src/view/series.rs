@@ -79,7 +79,10 @@ fn mark(part: &Item, on_cover: bool, p: &Palette) -> El {
     let circle = match is_done {
         true => circle.fill(p.accent).child(icon(&rune_kit::glyphs::CHECK_SMALL, 13.0).color(p.on_accent)),
         // Covers are any colour, so this stands out from all of them.
-        false if on_cover => circle.border(2.0, Color::WHITE.alpha(0.95)).fill(Color::BLACK.alpha(0.45)),
+        false if on_cover => circle
+            .border(1.5, Color::WHITE.alpha(0.9))
+            .fill(Color::BLACK.alpha(0.55))
+            .child(icon(&rune_kit::glyphs::CHECK_SMALL, 13.0).color(Color::WHITE.alpha(0.85))),
         false => circle.border(1.5, p.ui2.alpha(0.7)),
     };
     el().key(format!("mark-{id}"))

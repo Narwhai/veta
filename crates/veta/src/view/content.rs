@@ -160,7 +160,7 @@ pub struct Look {
 pub fn card(s: &App, key: String, item: &Item, look: Look, p: &Palette) -> El {
     let Look { width, ratio, is_listed, under } = look;
     let id = item.id;
-    let under = under.unwrap_or_else(|| byline(item));
+    let under = under.unwrap_or_else(|| byline(s, item));
     let words = if is_listed { search_words(s) } else { Vec::new() };
     let open = el()
         .key("open")

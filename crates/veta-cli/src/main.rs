@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use clap::{Parser, Subcommand};
 use veta_core::item::{Item, ItemId, Source};
-use veta_core::online::{self, Answer, Film, Match, Role, Tmdb};
+use veta_core::online::{self, Answer, Film, MangaUpdates, Match, Online, Role, Tmdb, Work};
 use veta_core::property::{ItemType, PropertyId, id};
 use veta_core::query::{Direction, GroupBy, Sort, View, evaluate};
 use veta_core::value::Value;
@@ -55,10 +55,11 @@ enum Command {
     Set { item: String, property: String, values: Vec<String> },
     /// Go back to what an item's files say
     Reset { item: String, property: String },
-    /// Look movies up on TMDB
+    /// Look movies and shows up on TMDB, and comics on MangaUpdates
     Match {
+        /// Without one, only comics are looked up
         #[arg(long, env = "VETA_TMDB_KEY", hide_env_values = true)]
-        key: String,
+        key: Option<String>,
         /// Ask again about the ones that weren't matched
         #[arg(long)]
         again: bool,
@@ -132,7 +133,7 @@ fn run(library: &mut Library, command: Command, out: &mut impl Write) -> Result<
             library.reset(item, &property)?;
             show(library, library.item(item).ok_or("The item is gone")?, out)
         }
-        Command::Match { key, again } => look_up(library, &key, again, out),
+        Command::Match { key, again } => look_up(library, key.as_deref(), again, out),
         Command::Coverage => coverage(library, out),
     }
 }
@@ -181,7 +182,7 @@ fn rescan(library: &mut Library, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-fn look_up(library: &mut Library, key: &str, again: bool, out: &mut impl Write) -> Result<()> {
+fn look_up(library: &mut Library, key: Option<&str>, again: bool, out: &mut impl Write) -> Result<()> {
     if again {
         let unmatched = |i: &&Item| matches!(i.matched, Match::NotFound | Match::Unsure(_));
         let items: Vec<ItemId> = library.items().iter().filter(unmatched).map(|i| i.id).collect();
@@ -189,9 +190,10 @@ fn look_up(library: &mut Library, key: &str, again: bool, out: &mut impl Write) 
     }
     let start = std::time::Instant::now();
     let answers = Mutex::new(Vec::new());
-    let due = library.due()?;
+    let online = Online { tmdb: key.map(Tmdb::new), manga: Some(MangaUpdates::default()) };
+    let due: Vec<_> = library.due()?.into_iter().filter(|l| online.knows(l.kind)).collect();
     let total = due.len();
-    let ended = online::look_up_all(&Tmdb::new(key), due, |lookup, answer| {
+    let ended = online::look_up_all(&online, due, |lookup, answer| {
         let mut answers = answers.lock().unwrap_or_else(|e| e.into_inner());
         answers.push((lookup, answer));
         eprint!("\r{}/{total}   ", answers.len());
@@ -201,9 +203,11 @@ fn look_up(library: &mut Library, key: &str, again: bool, out: &mut impl Write) 
     let answers = answers.into_inner().unwrap_or_else(|e| e.into_inner());
     library.answer(&answers)?;
     let named = |f: &Film| {
-        let director: Vec<&str> = f.people(Role::Director).collect();
+        let maker = if f.work == Work::Comic { Role::Author } else { Role::Director };
+        let director: Vec<&str> = f.people(maker).collect();
         let year = f.year().map(|y| y.to_string()).unwrap_or_default();
-        format!("{} ({year}, {}, {} min)", f.title, director.join(" & "), f.minutes.unwrap_or(0))
+        let size = f.minutes.map(|m| format!("{m} min")).or_else(|| Some(format!("{} parts", f.total()?)));
+        format!("{} ({year}, {}, {})", f.title, director.join(" & "), size.unwrap_or_default())
     };
     let (mut sure, mut unsure, mut nothing) = (Vec::new(), Vec::new(), Vec::new());
     for (lookup, answer) in &answers {
@@ -259,6 +263,7 @@ fn show(library: &Library, item: &Item, out: &mut impl Write) -> Result<()> {
         let from = match item.source(property.id.as_str()) {
             Some(Source::Edit) => "  (edited)",
             Some(Source::Name) => "  (from its name)",
+            Some(Source::Online) if item.item_type.is_read() => "  (from MangaUpdates)",
             Some(Source::Online) => "  (from TMDB)",
             _ => "",
         };

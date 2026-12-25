@@ -80,11 +80,6 @@ impl ItemType {
     pub fn is_read(self) -> bool {
         matches!(self, ItemType::Book | ItemType::Comic | ItemType::Volume)
     }
-
-    /// Whether TMDB knows about its kind.
-    pub fn is_on_tmdb(self) -> bool {
-        matches!(self, ItemType::Movie | ItemType::Show)
-    }
 }
 
 /// A property's permanent id: a word for Veta's own ("title"), a UUID for the others. Saved
@@ -220,7 +215,7 @@ fn builtins() -> Vec<Property> {
     let table: [(&str, &str, Kind, Origin, &[ItemType]); 49] = [
         (id::TITLE, "Title", Text, Builtin, &[]),
         (id::ENGLISH_TITLE, "English title", Text, Builtin, FILM),
-        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, FILM),
+        (id::ORIGINAL_TITLE, "Original title", Text, Builtin, &[Movie, Show, Episode, Comic]),
         (id::AUTHOR, "Author", List, Builtin, PAPER),
         (id::ARTIST, "Artist", List, Builtin, &[Comic, Volume]),
         (id::TRANSLATOR, "Translator", List, Builtin, PAPER),
@@ -240,7 +235,7 @@ fn builtins() -> Vec<Property> {
         (id::RELEASED, "Release date", Date, Builtin, FILM),
         (id::PUBLISHER, "Publisher", Text, Builtin, PAPER),
         (id::GENRE, "Genre", List, Builtin, &[]),
-        (id::COUNTRY, "Country", List, Builtin, FILM),
+        (id::COUNTRY, "Country", List, Builtin, &[Movie, Show, Episode, Comic]),
         (id::LANGUAGE, "Language", List, Builtin, &[]),
         (id::STUDIO, "Studio", List, Builtin, FILM),
         (id::AUDIO_LANGUAGE, "Audio language", List, Builtin, SCREEN),
@@ -252,7 +247,7 @@ fn builtins() -> Vec<Property> {
         (id::ISBN, "ISBN", List, Builtin, PAPER),
         (id::IMDB, "IMDb ID", Text, Builtin, FILM),
         (id::TMDB, "TMDB ID", Text, Computed, &[Movie, Show]),
-        (id::MATCH, "TMDB match", Text, Computed, &[Movie, Show]),
+        (id::MATCH, "Online match", Text, Computed, &[Movie, Show, Comic]),
         (id::TYPE, "Type", Text, Computed, &[]),
         (id::PARTS, "Parts", Number, Computed, &[Show, Comic]),
         (id::PARTS_FINISHED, "Parts finished", Number, Computed, &[Show, Comic]),

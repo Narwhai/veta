@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use veta_core::Library;
 use veta_core::item::Item;
-use veta_core::online::{Answer, Credit, Film, Match, Role};
+use veta_core::online::{Answer, Credit, Film, Match, Role, Work};
 use veta_core::property::ItemType;
 use veta_core::query::{Direction, Node, Operator};
 use veta_core::value::Value;
@@ -404,7 +404,7 @@ fn films_are_looked_up_in_the_background() {
 #[test]
 fn films_are_offered_once_and_only_looked_up_when_accepted() {
     let mut w = Window::open();
-    assert!(w.has("films-offer") && !w.app().can_look_up());
+    assert!(w.has("films-offer") && !w.app().can_look_up(ItemType::Movie));
     w.click("films-later");
     assert!(!w.has("films-offer"));
     assert_eq!(w.app().prefs.films, Some(false));
@@ -413,14 +413,54 @@ fn films_are_offered_once_and_only_looked_up_when_accepted() {
     w.click("films-accept");
     // Tests are built without a key, so it asks for one.
     assert_eq!((&w.app().page, w.app().prefs.films), (&Page::Settings, Some(true)));
-    assert!(!w.app().can_look_up());
+    assert!(!w.app().can_look_up(ItemType::Movie));
     w.type_text("abc123");
     w.key(Key::Enter);
     assert_eq!(w.app().prefs.tmdb_key, "abc123");
-    assert!(w.app().can_look_up());
+    assert!(w.app().can_look_up(ItemType::Movie));
     w.click("films-off");
-    assert!(!w.app().can_look_up());
+    assert!(!w.app().can_look_up(ItemType::Movie));
     assert_eq!(w.app().prefs.tmdb_key, "abc123", "kept for the next time");
+}
+
+#[test]
+fn comics_are_offered_on_their_own_and_need_no_key() {
+    let mut w = window_with_series();
+    // One thing is asked at a time: there's a show too.
+    assert!(w.has("films-offer") && !w.has("comics-offer"));
+    w.click("films-later");
+    assert!(!w.has("films-offer") && w.has("comics-offer"));
+    w.click("comics-accept");
+    assert!(!w.has("comics-offer"));
+    assert!(w.app().can_look_up(ItemType::Comic) && !w.app().can_look_up(ItemType::Show));
+    assert_eq!((w.app().prefs.films, w.app().prefs.comics), (Some(false), Some(true)));
+    w.click("settings");
+    w.click("comics-off");
+    assert!(!w.app().can_look_up(ItemType::Comic));
+}
+
+#[test]
+fn a_matched_comic_says_how_much_of_it_is_here() {
+    let mut w = window_with_series();
+    connect_for_show(&mut w.rt.state);
+    let due = w.app().library.due().unwrap();
+    let monster = due.into_iter().find(|l| l.title == "Monster").unwrap();
+    assert_eq!((monster.kind, monster.last_volume), (ItemType::Comic, Some(3)));
+    let author = Credit { person: 1, name: "Naoki Urasawa".into(), role: Role::Author, character: None };
+    let page = Some("https://www.mangaupdates.com/series/x7a8kfp/monster".to_owned());
+    let found =
+        Film { work: Work::Comic, page, volumes: Some(18), credits: vec![author], ..film(7, "Monsutaa", 1994, "") };
+    w.rt.update(|s, _| {
+        s.library.answer(&[(monster, Answer::Sure(Box::new(found)))]).unwrap();
+        s.library_changed();
+    });
+    w.open_item("Monster");
+    assert_eq!(w.item("Monster").value("author").texts(), ["Naoki Urasawa"]);
+    let byline = w.rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("item-byline")));
+    let said = byline.map(|e| format!("{e:?}")).unwrap_or_default();
+    assert!(said.contains("3 of 18 volumes"), "{said}");
+    w.click("film-page");
+    assert!(format!("{:?}", w.rt.take_url_requests()).contains("mangaupdates.com/series/x7a8kfp"));
 }
 
 #[test]

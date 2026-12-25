@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Image, ImageCache, ImageId, Waker};
 use veta_core::item::File;
-use veta_core::online::{Size, Tmdb};
+use veta_core::online::{Online, Size};
 use veta_core::scan::Fingerprint;
 use veta_core::{Artwork, Library};
 
@@ -22,7 +22,7 @@ const WORKERS: usize = 3;
 pub enum Subject<'a> {
     /// A file: its cover, or a still from it.
     File(&'a File),
-    /// A film's poster, by its path on TMDB.
+    /// A film's poster, by its path on TMDB, or a comic's cover by its address.
     Film(&'a str, Size),
 }
 
@@ -64,8 +64,8 @@ impl Job {
     }
 }
 
-/// The connection posters are fetched with, when there is one. Workers read it before each.
-type Connection = Arc<Mutex<Option<Arc<Tmdb>>>>;
+/// The sources posters are fetched from. Workers read it before each.
+type Connection = Arc<Mutex<Option<Arc<Online>>>>;
 
 #[derive(Clone)]
 enum Slot {
@@ -117,7 +117,7 @@ pub struct Art {
     source: Source,
     /// Shared with the workers: it hashes every pixel it's given, which would drop frames here.
     images: Arc<ImageCache>,
-    tmdb: Connection,
+    online: Connection,
 }
 
 enum Source {
@@ -141,12 +141,12 @@ impl Art {
     pub fn new(library: &Library, waker: Waker) -> veta_core::Result<Art> {
         let images = Arc::new(ImageCache::new(waker.clone()));
         let queue = Arc::new(Queue::default());
-        let tmdb = Connection::default();
+        let online = Connection::default();
         let (tx, done) = channel();
         for n in 0..WORKERS {
             let store = library.artwork()?;
             let (queue, tx, waker, images) = (queue.clone(), tx.clone(), waker.clone(), images.clone());
-            let tmdb = tmdb.clone();
+            let online = online.clone();
             std::thread::Builder::new().name(format!("artwork-{n}")).spawn(move || {
                 loop {
                     let mut wanted = queue.wanted.lock().unwrap_or_else(|e| e.into_inner());
@@ -157,7 +157,7 @@ impl Art {
                         }
                     };
                     drop(wanted);
-                    let connection = tmdb.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let connection = online.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if tx.send((job.key(), picture(&store, &images, &job, connection.as_deref()))).is_err() {
                         return;
                     }
@@ -165,18 +165,18 @@ impl Art {
                 }
             })?;
         }
-        Ok(Art { slots: RefCell::new(Slots::new()), source: Source::Workers { queue, done }, images, tmdb })
+        Ok(Art { slots: RefCell::new(Slots::new()), source: Source::Workers { queue, done }, images, online })
     }
 
     pub fn synchronous(library: &Library, waker: Waker) -> veta_core::Result<Art> {
         let source = Source::Here(library.artwork()?);
         let images = Arc::new(ImageCache::new(waker));
-        Ok(Art { slots: RefCell::new(Slots::new()), source, images, tmdb: Connection::default() })
+        Ok(Art { slots: RefCell::new(Slots::new()), source, images, online: Connection::default() })
     }
 
-    /// Fetches posters with this connection from now on, or not at all.
-    pub fn set_tmdb(&self, tmdb: Option<Arc<Tmdb>>) {
-        *self.tmdb.lock().unwrap_or_else(|e| e.into_inner()) = tmdb;
+    /// Fetches posters from these from now on.
+    pub fn set_online(&self, online: Arc<Online>) {
+        *self.online.lock().unwrap_or_else(|e| e.into_inner()) = Some(online);
         // Ones that couldn't be had without it are worth asking for again.
         let is_missing_film = |key: &Key, slot: &Slot| matches!((key, slot), (Key::Film(..), Slot::Missing));
         self.slots.borrow_mut().by_key.retain(|key, (slot, _)| !is_missing_film(key, slot));
@@ -255,12 +255,12 @@ impl Art {
 }
 
 /// Reads, makes or fetches a picture and decodes it.
-fn picture(store: &Artwork, images: &ImageCache, job: &Job, tmdb: Option<&Tmdb>) -> Option<Image> {
+fn picture(store: &Artwork, images: &ImageCache, job: &Job, online: Option<&Online>) -> Option<Image> {
     let jpeg = match job {
         Job::File(file) => store.get(file).ok()??,
         Job::Film(path, size) => match store.fetched(path, *size).ok()? {
             Some(known) => known?,
-            None => store.fetch(tmdb?, path, *size).ok()??,
+            None => store.fetch(online?, path, *size).ok()??,
         },
     };
     let rgba = image::load_from_memory(&jpeg).ok()?.into_rgba8();

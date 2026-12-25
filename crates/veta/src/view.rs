@@ -19,7 +19,7 @@ use rune::{
 };
 use rune_kit::{Kit, PaletteSeed, TextInput};
 use veta_core::item::Item;
-use veta_core::online::Size;
+use veta_core::online::{Size, Work};
 use veta_core::property::{ItemType, id};
 use veta_core::value::{Kind, Value};
 
@@ -150,13 +150,13 @@ fn type_icon(t: ItemType) -> &'static Icon {
 }
 
 /// The line under a title: who wrote it, when it's from, which episode it is.
-fn byline(item: &Item) -> String {
+fn byline(s: &App, item: &Item) -> String {
     let shown = |id: &str, kind: Kind| Some(kind.display(item.value(id))).filter(|s| !s.is_empty());
     let parts = match item.item_type {
         ItemType::Book => vec![shown(id::AUTHOR, Kind::List)],
         ItemType::Movie => vec![shown(id::YEAR, Kind::Number), shown(id::DIRECTOR, Kind::List)],
-        ItemType::Show => vec![shown(id::YEAR, Kind::Number), parts_of(item)],
-        ItemType::Comic => vec![shown(id::AUTHOR, Kind::List), parts_of(item)],
+        ItemType::Show => vec![shown(id::YEAR, Kind::Number), parts_of(s, item)],
+        ItemType::Comic => vec![shown(id::AUTHOR, Kind::List), parts_of(s, item)],
         ItemType::Episode | ItemType::Volume => vec![shown(id::SERIES, Kind::Text), item.label()],
         ItemType::Video => vec![shown(id::DURATION, Kind::Duration), shown(id::YEAR, Kind::Number)],
     };
@@ -165,18 +165,28 @@ fn byline(item: &Item) -> String {
 
 /// What an item's picture can be of, the best first: the poster of the film it is, else its file.
 fn subjects<'a>(s: &'a App, item: &'a Item) -> Vec<Subject<'a>> {
-    let poster = item.film().and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
+    // A comic's own first page is larger than the cover MangaUpdates has.
+    let film = item.film().filter(|f| f.work != Work::Comic);
+    let poster = film.and_then(|f| f.poster.as_deref()).map(|path| Subject::Film(path, Size::Poster));
     let still = item.still.as_deref().map(|path| Subject::Film(path, Size::Still));
     // A series looks like its first volume.
     let first = s.library.children(item).next().and_then(Item::main_file);
     poster.into_iter().chain(still).chain(item.main_file().or(first).map(Subject::File)).collect()
 }
 
-/// "3 episodes", "22 volumes".
-fn parts_of(item: &Item) -> Option<String> {
+/// "3 of 30 episodes", or "22 volumes" when that's all of them, or who knows.
+fn parts_of(s: &App, item: &Item) -> Option<String> {
     let word = if item.item_type == ItemType::Show { "episode" } else { "volume" };
     let count = item.children.len();
-    (count > 0).then(|| format!("{count} {word}{}", if count == 1 { "" } else { "s" }))
+    // There's no telling how many volumes someone's chapters are.
+    let is_volume = |i: &Item| !i.value(id::SERIES_NUMBER).is_none();
+    let is_counted = item.item_type == ItemType::Show || s.library.children(item).all(is_volume);
+    let total = item.film().and_then(|f| f.total()).filter(|n| is_counted && *n as usize > count);
+    let plural = if total.unwrap_or(count as u32) == 1 { "" } else { "s" };
+    (count > 0).then(|| match total {
+        Some(total) => format!("{count} of {total} {word}{plural}"),
+        None => format!("{count} {word}{plural}"),
+    })
 }
 
 fn picture(s: &App, item: &Item) -> Option<Image> {

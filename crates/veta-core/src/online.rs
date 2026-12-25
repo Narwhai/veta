@@ -1,9 +1,12 @@
-//! What online sources say about things in the library: films and shows, from TMDB.
+//! What online sources say about things in the library: films and shows, from TMDB, and manga, from
+//! MangaUpdates.
 //!
 //! Looking something up sends its title, director, year and IMDb ID, so nothing here runs unless the app was told it
 //! may. TMDB's terms let what it says be kept for six months, so it's fetched again before then
 //! and thrown away after; see [`KEEP`].
 
+mod host;
+mod manga;
 mod matching;
 mod shows;
 mod tmdb;
@@ -15,8 +18,27 @@ use serde::{Deserialize, Serialize};
 use crate::item::{ItemId, Metadata};
 use crate::property::{ItemType, id};
 
+pub use manga::MangaUpdates;
 pub use shows::{Aired, Place, Season};
-pub use tmdb::{Size, Tmdb, Trouble};
+pub use tmdb::{Size, Tmdb};
+
+/// Why a source didn't answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// The key isn't accepted, so no other request will be either.
+    Key(String),
+    /// It can't be reached, or isn't well. Worth trying later.
+    Away(String),
+}
+
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Trouble::Key(why) | Trouble::Away(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for Trouble {}
 
 const DAY: i64 = 86_400;
 /// How long anything from TMDB is kept, in seconds.
@@ -27,6 +49,80 @@ pub(crate) const REFRESH: i64 = 150 * DAY;
 pub(crate) const BEHIND: i64 = 7 * DAY;
 /// How long until something that wasn't found is looked for again: people add films every day.
 pub(crate) const RETRY: i64 = 30 * DAY;
+
+/// The sources that may be asked.
+#[derive(Default)]
+pub struct Online {
+    pub tmdb: Option<Tmdb>,
+    pub manga: Option<MangaUpdates>,
+}
+
+impl Online {
+    /// Whether something of this type can be looked up.
+    pub fn knows(&self, item_type: ItemType) -> bool {
+        match Work::of(item_type) {
+            Some(Work::Film | Work::Show) => self.tmdb.is_some(),
+            Some(Work::Comic) => self.manga.is_some(),
+            None => false,
+        }
+    }
+
+    /// Titles to choose from for what a person typed: one, one with its year, or a link to its page.
+    pub fn find(&self, typed: &str, item_type: ItemType) -> Result<Vec<Film>, Trouble> {
+        match (Work::of(item_type), &self.tmdb, &self.manga) {
+            (Some(Work::Comic), _, Some(manga)) => manga.find(typed),
+            (Some(Work::Film | Work::Show), Some(tmdb), _) => tmdb.find(typed, item_type),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// A picture's bytes, or `None` when it's gone or its source is turned off.
+    pub fn picture(&self, path: &str, size: Size) -> Result<Option<Option<Vec<u8>>>, Trouble> {
+        match (path.contains("://"), &self.tmdb, &self.manga) {
+            (true, _, Some(manga)) => manga.picture(path).map(Some),
+            (false, Some(tmdb), _) => tmdb.picture(path, size).map(Some),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// What a [`Film`] is. Each is numbered apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Work {
+    #[default]
+    Film,
+    Show,
+    Comic,
+}
+
+impl Work {
+    pub fn of(item_type: ItemType) -> Option<Work> {
+        match item_type {
+            ItemType::Movie => Some(Work::Film),
+            ItemType::Show => Some(Work::Show),
+            ItemType::Comic => Some(Work::Comic),
+            _ => None,
+        }
+    }
+
+    /// Who describes it.
+    pub fn source(self) -> &'static str {
+        match self {
+            Work::Film | Work::Show => "TMDB",
+            Work::Comic => "MangaUpdates",
+        }
+    }
+
+    /// As the cache stores it.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Work::Film => "film",
+            Work::Show => "show",
+            Work::Comic => "comic",
+        }
+    }
+}
 
 /// Asked for in the page's credits. TMDB's terms want these words, with its logo.
 pub const NOTICE: &str = "This product uses the TMDB API but is not endorsed or certified by TMDB.";
@@ -53,13 +149,12 @@ impl Titles {
     }
 }
 
-/// A film or a show, as TMDB describes it.
+/// A film or a show as TMDB describes it, or a comic as MangaUpdates does.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Film {
-    /// Films and shows are numbered apart.
     pub id: u64,
     #[serde(default)]
-    pub is_show: bool,
+    pub work: Work,
     pub title: String,
     /// In its own language.
     pub original_title: String,
@@ -74,7 +169,13 @@ pub struct Film {
     /// The series it's in ("Three Colors").
     pub collection: Option<String>,
     pub imdb: Option<String>,
-    /// Picture paths, for [`Tmdb::picture`].
+    /// Its web page, when that can't be told from its number.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// How many volumes a comic has.
+    #[serde(default)]
+    pub volumes: Option<u32>,
+    /// For [`Online::picture`]: a path on TMDB, or a whole address.
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub credits: Vec<Credit>,
@@ -100,6 +201,9 @@ pub enum Role {
     /// Of a show.
     Creator,
     Director,
+    /// Of a comic. Their numbers are MangaUpdates', not TMDB's.
+    Author,
+    Artist,
     Writer,
     Cinematographer,
     Composer,
@@ -127,8 +231,15 @@ impl Film {
 
     /// Its web page.
     pub fn url(&self) -> String {
-        let kind = if self.is_show { "tv" } else { "movie" };
-        format!("https://www.themoviedb.org/{kind}/{}", self.id)
+        let kind = if self.work == Work::Show { "tv" } else { "movie" };
+        self.page.clone().unwrap_or_else(|| format!("https://www.themoviedb.org/{kind}/{}", self.id))
+    }
+
+    /// How many episodes or volumes there are of it, whether or not they're here. Specials don't
+    /// count.
+    pub fn total(&self) -> Option<u32> {
+        let episodes = self.seasons.iter().filter(|s| s.number > 0).map(|s| s.count).sum();
+        self.volumes.or(Some(episodes)).filter(|n| *n > 0)
     }
 
     /// The title it goes by.
@@ -152,6 +263,22 @@ impl Film {
             }
         };
         let people = |role| self.people(role).map(str::to_owned).collect::<Vec<_>>();
+        if self.work == Work::Comic {
+            // Its main name there is in Latin letters whatever it's known as, and which of the
+            // others is English isn't said. What its files call it is one of them.
+            if titles == Titles::Original {
+                set(id::TITLE, vec![self.original_title.clone()]);
+            }
+            set(id::ORIGINAL_TITLE, vec![self.original_title.clone()]);
+            set(id::AUTHOR, people(Role::Author));
+            set(id::ARTIST, people(Role::Artist));
+            set(id::PUBLISHER, self.studios.clone());
+            set(id::YEAR, self.year().map(|y| y.to_string()).into_iter().collect());
+            set(id::GENRE, self.genres.clone());
+            set(id::COUNTRY, self.countries.clone());
+            set(id::DESCRIPTION, vec![self.overview.clone()]);
+            return out;
+        }
         set(id::TITLE, vec![self.titled(titles).to_owned()]);
         if self.original_title != self.title {
             set(id::ENGLISH_TITLE, vec![self.title.clone()]);
@@ -160,7 +287,7 @@ impl Film {
         set(id::CREATOR, people(Role::Creator));
         // A show can have dozens, for an episode or two each. A few made it together.
         let directors = people(Role::Director);
-        if !self.is_show || directors.len() <= 3 {
+        if self.work != Work::Show || directors.len() <= 3 {
             set(id::DIRECTOR, directors);
         }
         set(id::WRITER, people(Role::Writer));
@@ -225,52 +352,92 @@ impl Match {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lookup {
     pub item: ItemId,
-    /// A movie or a show.
+    /// A movie, a show or a comic.
     pub kind: ItemType,
     pub title: String,
     pub year: Option<u32>,
     /// How long it could be, in minutes: each file on its own, and all of them as its parts. A
     /// show's are its episodes', in their order.
     pub lengths: Vec<f64>,
+    /// Or authors.
     pub directors: Vec<String>,
     /// Its files' names and the folders they're in, which often say who made it.
     pub places: Vec<String>,
     pub imdb: Option<String>,
-    /// The film it is, when that's known and only needs fetching.
-    pub tmdb: Option<u64>,
+    /// What it is there, when that's known and only needs fetching.
+    pub known: Option<u64>,
     /// A show's episodes that are here.
     pub episodes: Vec<Place>,
+    /// The highest volume of a comic that's here.
+    pub last_volume: Option<u32>,
 }
 
 impl Lookup {
+    pub(crate) fn empty(item: ItemId, kind: ItemType) -> Lookup {
+        Lookup {
+            item,
+            kind,
+            title: String::new(),
+            year: None,
+            lengths: Vec::new(),
+            directors: Vec::new(),
+            places: Vec::new(),
+            imdb: None,
+            known: None,
+            episodes: Vec::new(),
+            last_volume: None,
+        }
+    }
+
     /// What the answer depends on. Once this changes, it's worth asking again.
     pub(crate) fn asked(&self) -> String {
         let year = self.year.map(|y| y.to_string()).unwrap_or_default();
         let imdb = self.imdb.clone().unwrap_or_default();
-        let tmdb = self.tmdb.map(|id| id.to_string()).unwrap_or_default();
+        let known = self.known.map(|id| id.to_string()).unwrap_or_default();
         // Better matching finds more, so that's a new question too.
-        [matching::VERSION.to_string(), self.title.clone(), year, self.directors.join(","), imdb, tmdb].join("|")
+        [matching::VERSION.to_string(), self.title.clone(), year, self.directors.join(","), imdb, known].join("|")
     }
 }
 
-/// Looks an item up. `Err` means TMDB couldn't be asked, not that there's nothing.
-pub fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
-    if item.kind == ItemType::Show { shows::look_up(tmdb, item) } else { matching::look_up(tmdb, item) }
+/// Looks an item up. `Err` means its source couldn't be asked, not that there's nothing.
+pub fn look_up(online: &Online, item: &Lookup) -> Result<Answer, Trouble> {
+    match (Work::of(item.kind), &online.tmdb, &online.manga) {
+        (Some(Work::Film), Some(tmdb), _) => matching::look_up(tmdb, item),
+        (Some(Work::Show), Some(tmdb), _) => shows::look_up(tmdb, item),
+        (Some(Work::Comic), _, Some(manga)) => manga::look_up(manga, item),
+        _ => Err(Trouble::Away("Looking this up is turned off.".into())),
+    }
 }
 
-/// How many items are looked up at once. TMDB answers in a tenth of a second or so, and
-/// [`Tmdb`] keeps them all to its pace.
+/// How many films are looked up at once. TMDB answers in a tenth of a second or so, and [`Tmdb`]
+/// keeps them all to its pace. MangaUpdates' pace leaves nothing to do at once.
 const WORKERS: usize = 4;
-
-/// How many may fail before it's TMDB that's at fault and not what was asked.
+/// How many may fail before it's the source that's at fault and not what was asked.
 const FAILURES: usize = 3;
 
-/// Looks up many items, saying what came of each until `heard` says to stop. `Err` is why it gave
-/// up. One that fails by itself is only left out.
+/// Looks up many items, saying what came of each until `heard` says to stop. Ones whose source is
+/// turned off are left out. `Err` is why it gave up on a source. One that fails by itself is only
+/// left out.
 pub fn look_up_all(
-    tmdb: &Tmdb,
+    online: &Online,
     items: Vec<Lookup>,
     heard: impl Fn(Lookup, Answer) -> bool + Sync,
+) -> Result<(), Trouble> {
+    let known = items.into_iter().filter(|i| online.knows(i.kind));
+    let (comics, films): (Vec<Lookup>, Vec<Lookup>) = known.partition(|i| i.kind == ItemType::Comic);
+    // One that's away doesn't keep the other from going on.
+    let (films, comics) = std::thread::scope(|scope| {
+        let comics = scope.spawn(|| look_up_with(1, online, comics, &heard));
+        (look_up_with(WORKERS, online, films, &heard), comics.join().unwrap_or(Ok(())))
+    });
+    films.and(comics)
+}
+
+fn look_up_with(
+    workers: usize,
+    online: &Online,
+    items: Vec<Lookup>,
+    heard: &(impl Fn(Lookup, Answer) -> bool + Sync),
 ) -> Result<(), Trouble> {
     let items = Mutex::new(items.into_iter());
     let next = || items.lock().unwrap_or_else(|e| e.into_inner()).next();
@@ -278,10 +445,10 @@ pub fn look_up_all(
     let stop = || while next().is_some() {};
     let failed: Mutex<Vec<Trouble>> = Mutex::default();
     std::thread::scope(|scope| {
-        for _ in 0..WORKERS {
+        for _ in 0..workers {
             scope.spawn(|| {
                 while let Some(item) = next() {
-                    match look_up(tmdb, &item) {
+                    match look_up(online, &item) {
                         Ok(answer) => {
                             if !heard(item, answer) {
                                 stop();
@@ -343,16 +510,9 @@ mod tests {
     #[test]
     fn one_that_fails_is_left_out_and_a_bad_key_stops_the_rest() {
         let item = |id| Lookup {
-            item: ItemId::new(),
-            kind: ItemType::Movie,
-            episodes: vec![],
             title: format!("Film {id}"),
-            year: None,
-            lengths: vec![],
-            directors: vec![],
-            places: vec![],
-            imdb: None,
-            tmdb: Some(id),
+            known: Some(id),
+            ..Lookup::empty(ItemId::new(), ItemType::Movie)
         };
         let film = |id| film_json(id, "Film", "Film", "1985-01-30", 100, "Someone");
         let server = Server::start(vec![
@@ -361,10 +521,11 @@ mod tests {
             ("/movie/13", 200, film(13)),
             ("/movie/14", 401, "{}".into()),
         ]);
+        let online = Online { tmdb: Some(server.client("k")), manga: None };
         let answered = |ids: &[u64]| {
             let heard = Mutex::new(Vec::new());
-            let ended = look_up_all(&server.client("k"), ids.iter().copied().map(item).collect(), |lookup, _| {
-                heard.lock().unwrap().push(lookup.tmdb.unwrap());
+            let ended = look_up_all(&online, ids.iter().copied().map(item).collect(), |lookup, _| {
+                heard.lock().unwrap().push(lookup.known.unwrap());
                 true
             });
             let mut heard = heard.into_inner().unwrap();

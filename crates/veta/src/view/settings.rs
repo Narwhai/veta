@@ -19,6 +19,7 @@ pub fn page(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(col().gap(14.0).child(back_button(s, p)).child(text("Settings").font(PAGE_TITLE).color(p.tx)))
         .child(folders(s, p))
         .child(films::settings(s, p, kit))
+        .child(films::comic_settings(s, p))
         .child(appearance(s, p))
         .child(properties(s, p, kit))
         .children(problems(s, p));

@@ -38,7 +38,7 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
     let under = match item.item_type {
         // Its series is right above.
         ItemType::Video | ItemType::Episode | ItemType::Volume => String::new(),
-        _ => byline(item),
+        _ => byline(s, item),
     };
     let types: Vec<&str> = s.types_for(item).into_iter().map(ItemType::label).collect();
     let kind = match types.len() {
@@ -64,7 +64,7 @@ pub fn page(s: &App, item: &Item, p: &Palette, kit: &Kit, layer: &mut Vec<El>) -
             .on_press(move |s: &mut App| s.show_item(id))
             .self_start()
     });
-    let introduction = shown(Kind::Notes, item.value(id::DESCRIPTION)).filter(|_| item.is_series());
+    let introduction = item.value(id::DESCRIPTION).texts().first().cloned().filter(|_| item.is_series());
     let introduction = introduction
         .map(|t| text(t).key("item-introduction").font(BODY).color(p.tx2).wrap().max_lines(6).selectable(true));
     let about = col()

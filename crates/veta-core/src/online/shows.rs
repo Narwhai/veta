@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 
 use super::matching::{Alike, Evidence, Says, Way, compare_titles, compare_years, item_titles, sure, unsure};
 use super::tmdb::{Hit, details, text};
-use super::{Answer, Film, Lookup, Tmdb, Trouble};
+use super::{Answer, Film, Lookup, Tmdb, Trouble, Work};
 use crate::item::Metadata;
 use crate::property::id;
 
@@ -176,7 +176,7 @@ fn episodes(season: &Json) -> Vec<Aired> {
 
 fn show(json: &Json) -> Option<(Film, Vec<String>)> {
     let (mut show, titles) = details(json)?;
-    show.is_show = true;
+    show.work = Work::Show;
     let read = |s: &Json| {
         let number = |key: &str| u32::try_from(s[key].as_u64()?).ok();
         Some(Season { number: number("season_number")?, count: number("episode_count")?, episodes: None })
@@ -189,7 +189,7 @@ fn show(json: &Json) -> Option<(Film, Vec<String>)> {
 /// Looks up which show some episodes are from. Many share a name, so the episodes have to be
 /// there and about as long.
 pub(super) fn look_up(tmdb: &Tmdb, item: &Lookup) -> Result<Answer, Trouble> {
-    if let Some((show, _)) = item.tmdb.map_or(Ok(None), |id| tmdb.show(id, &item.episodes))? {
+    if let Some((show, _)) = item.known.map_or(Ok(None), |id| tmdb.show(id, &item.episodes))? {
         return Ok(Answer::Sure(Box::new(show)));
     }
     let titles: Vec<String> = item_titles(&item.title).into_iter().map(|t| t.text).take(3).collect();
@@ -292,18 +292,9 @@ mod tests {
     }
 
     fn lookup(title: &str, year: Option<u32>, length: f64) -> Lookup {
-        Lookup {
-            item: ItemId::new(),
-            kind: ItemType::Show,
-            title: title.into(),
-            year,
-            lengths: vec![length; 2],
-            directors: vec![],
-            places: vec![],
-            imdb: None,
-            tmdb: None,
-            episodes: vec![(Some(1), 1), (Some(1), 2)],
-        }
+        let lengths = vec![length; 2];
+        let episodes = vec![(Some(1), 1), (Some(1), 2)];
+        Lookup { title: title.into(), year, lengths, episodes, ..Lookup::empty(ItemId::new(), ItemType::Show) }
     }
 
     fn show_json(id: u64, name: &str, year: u32, count: u32) -> String {

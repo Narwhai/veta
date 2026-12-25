@@ -1,5 +1,5 @@
-//! Which films the library's movies are: asking TMDB on threads of its own, and what a person says
-//! about its answers. Nothing is asked until someone turns it on.
+//! Which films, shows and manga the library has: asking TMDB and MangaUpdates on threads of their
+//! own, and what a person says about the answers. Neither is asked until someone turns it on.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rune::{TextEdit, Tx};
 use veta_core::item::{Item, ItemId};
-use veta_core::online::{self, Answer, Film, Lookup, Match, Titles, Tmdb, Trouble};
+use veta_core::online::{self, Answer, Film, Lookup, MangaUpdates, Match, Online, Titles, Tmdb, Trouble, Work};
 use veta_core::property::ItemType;
 
 use super::{App, Page, selected_text};
@@ -27,8 +27,8 @@ pub fn has_built_in_key() -> bool {
 
 #[derive(Default)]
 pub struct Films {
-    /// There when lookups are on and there's a key.
-    tmdb: Option<Arc<Tmdb>>,
+    /// The sources that are on. TMDB needs a key as well.
+    online: Arc<Online>,
     pub run: Option<Run>,
     /// Something changed while it was running, so another has to follow.
     again: bool,
@@ -84,47 +84,58 @@ impl App {
         let own = self.prefs.tmdb_key.trim();
         let key = if own.is_empty() { BUILT_IN_KEY.unwrap_or_default().trim() } else { own };
         let is_on = self.prefs.films == Some(true) && !key.is_empty();
-        self.films.tmdb = is_on.then(|| Arc::new(Tmdb::new(key)));
+        let manga = (self.prefs.comics == Some(true)).then(MangaUpdates::default);
+        self.films.online = Arc::new(Online { tmdb: is_on.then(|| Tmdb::new(key)), manga });
         self.films.run = None;
         self.films.trouble = None;
         if let Some(art) = &self.art {
-            art.set_tmdb(self.films.tmdb.clone());
+            art.set_online(self.films.online.clone());
         }
     }
 
-    pub fn can_look_up(&self) -> bool {
-        self.films.tmdb.is_some()
+    /// Whether something of this type can be looked up now.
+    pub fn can_look_up(&self, item_type: ItemType) -> bool {
+        self.films.online.knows(item_type)
     }
 
-    /// Whether to offer looking films up: there are some, and nobody has said yet.
-    pub fn offers_films(&self) -> bool {
-        self.prefs.films.is_none() && self.movies().next().is_some()
+    /// What to offer looking up: something there is, that nobody has said about yet. One at a time.
+    pub fn offered_online(&self) -> Option<Work> {
+        let has = |is_comic: bool| self.known_online().any(|i| (i.item_type == ItemType::Comic) == is_comic);
+        match (self.prefs.films, self.prefs.comics) {
+            (None, _) if has(false) => Some(Work::Film),
+            (_, None) if has(true) => Some(Work::Comic),
+            _ => None,
+        }
     }
 
-    /// Movies and shows.
-    fn movies(&self) -> impl Iterator<Item = &Item> {
-        self.library.items().iter().filter(|i| i.item_type.is_on_tmdb())
+    /// Movies, shows and comics.
+    fn known_online(&self) -> impl Iterator<Item = &Item> {
+        self.library.items().iter().filter(|i| Work::of(i.item_type).is_some())
     }
 
     /// What the things to check are called.
     pub fn to_check_word(&self) -> &'static str {
-        let has = |t: ItemType| self.to_check().any(|i| i.item_type == t);
-        match (has(ItemType::Movie), has(ItemType::Show)) {
-            (true, true) => "films and shows",
-            (false, true) => "shows",
-            _ => "films",
+        let mut types: Vec<ItemType> = self.to_check().map(|i| i.item_type).collect();
+        types.sort();
+        types.dedup();
+        match types[..] {
+            [ItemType::Movie] => "films",
+            [ItemType::Show] => "shows",
+            [ItemType::Comic] => "comics",
+            [ItemType::Movie, ItemType::Show] => "films and shows",
+            _ => "titles",
         }
     }
 
     /// The ones that could be one of several.
     pub fn to_check(&self) -> impl Iterator<Item = &Item> {
-        self.movies().filter(|i| matches!(i.matched, Match::Unsure(_)))
+        self.known_online().filter(|i| matches!(i.matched, Match::Unsure(_)))
     }
 
-    /// How many films are matched, to check, and not found.
-    pub fn film_counts(&self) -> [usize; 3] {
+    /// How many films and shows, or comics, are matched, to check, and not found.
+    pub fn match_counts(&self, comics: bool) -> [usize; 3] {
         let mut counts = [0; 3];
-        for item in self.movies() {
+        for item in self.known_online().filter(|i| (i.item_type == ItemType::Comic) == comics) {
             match item.matched {
                 Match::Film { .. } => counts[0] += 1,
                 Match::Unsure(_) => counts[1] += 1,
@@ -143,10 +154,17 @@ impl App {
         self.look_up();
     }
 
+    pub fn turn_comics(&mut self, on: bool) {
+        self.prefs.comics = Some(on);
+        self.prefs.save();
+        self.connect();
+        self.look_up();
+    }
+
     /// Turns lookups on from the offer. Without a key, settings is where one goes.
     pub fn accept_films(&mut self, tx: &mut Tx) {
         self.turn_films(true);
-        if !self.can_look_up() {
+        if !self.can_look_up(ItemType::Movie) {
             self.show_settings();
             tx.scroll_into_view("settings-films");
             tx.focus("tmdb-key", true);
@@ -175,17 +193,21 @@ impl App {
             self.films.again = true;
             return;
         }
-        let (Some(tmdb), Some(waker)) = (self.films.tmdb.clone(), self.waker.clone()) else { return };
+        let (online, Some(waker)) = (self.films.online.clone(), self.waker.clone()) else { return };
         if self.headless {
             return;
         }
-        let Some(due) = self.keep(|l| l.due()).filter(|due| !due.is_empty()) else { return };
+        let Some(mut due) = self.keep(|l| l.due()) else { return };
+        due.retain(|lookup| online.knows(lookup.kind));
+        if due.is_empty() {
+            return;
+        }
         self.films.trouble = None;
         let (tx, messages) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, total) = (stop.clone(), due.len());
         let work = move || {
-            let ended = online::look_up_all(&tmdb, due, |lookup, answer| {
+            let ended = online::look_up_all(&online, due, |lookup, answer| {
                 let is_heard = tx.send(Message::Answer(lookup, answer)).is_ok();
                 waker();
                 is_heard && !stopped.load(Ordering::Relaxed)
@@ -287,7 +309,7 @@ impl App {
 
     /// Searches for what's typed.
     pub fn find_films(&mut self) {
-        let (Some(tmdb), Some(waker)) = (self.films.tmdb.clone(), self.waker.clone()) else { return };
+        let (online, Some(waker)) = (self.films.online.clone(), self.waker.clone()) else { return };
         let Some(finder) = self.films.finder.as_mut().filter(|f| !f.input.text.trim().is_empty()) else { return };
         if self.headless {
             return;
@@ -296,7 +318,7 @@ impl App {
         let kind = self.library.item(finder.item).map_or(ItemType::Movie, |i| i.item_type);
         let (tx, waiting) = channel();
         let work = move || {
-            let _ = tx.send(tmdb.find(&typed, kind));
+            let _ = tx.send(online.find(&typed, kind));
             waker();
         };
         match std::thread::Builder::new().name("film-search".into()).spawn(work) {
@@ -339,7 +361,8 @@ impl App {
 /// Shows the app as it is with lookups on. For headless runs and tests, which stay offline.
 pub fn connect_for_show(s: &mut App) {
     s.prefs.films = Some(true);
-    s.films.tmdb = Some(Arc::new(Tmdb::new("for show")));
+    s.prefs.comics = Some(true);
+    s.films.online = Arc::new(Online { tmdb: Some(Tmdb::new("for show")), manga: Some(MangaUpdates::default()) });
 }
 
 /// Looks films up at a stand-in for TMDB.
@@ -347,6 +370,7 @@ pub fn connect_for_show(s: &mut App) {
 pub fn connect_to(s: &mut App, address: &str) {
     s.headless = false;
     s.prefs.films = Some(true);
-    s.films.tmdb = Some(Arc::new(Tmdb::at("k", address, address)));
+    s.films.online =
+        Arc::new(Online { tmdb: Some(Tmdb::at("k", address, address)), manga: Some(MangaUpdates::at(address)) });
     s.look_up();
 }

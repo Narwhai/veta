@@ -1,45 +1,23 @@
 //! TMDB's API (<https://developer.themoviedb.org>): searching for films, their details, and their
 //! pictures.
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value as Json;
 
-use super::{Credit, Film, Role};
+use super::host::Host;
+use super::{Credit, Film, Role, Trouble, Work};
 use crate::extract::language;
 use crate::property::ItemType;
 
 const API: &str = "https://api.themoviedb.org/3";
 const PICTURES: &str = "https://image.tmdb.org/t/p";
-const TIMEOUT: Duration = Duration::from_secs(20);
 /// The least time between two requests. TMDB asks for no more than about 40 a second.
 const PACE: Duration = Duration::from_millis(40);
-/// How often a request that was told to wait is tried again.
-const TRIES: u32 = 4;
-const LARGEST: u64 = 8 * 1024 * 1024;
 /// How many films a search by hand offers.
 const OFFERED: usize = 10;
 /// How many of a film's actors are kept, in the order they're billed.
 const CAST: usize = 40;
-
-/// Why TMDB didn't answer.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Trouble {
-    /// The key isn't accepted, so no other request will be either.
-    Key(String),
-    /// It can't be reached, or isn't well. Worth trying later.
-    Away(String),
-}
-
-impl std::fmt::Display for Trouble {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Trouble::Key(why) | Trouble::Away(why)) = self;
-        f.write_str(why)
-    }
-}
-
-impl std::error::Error for Trouble {}
 
 /// How large a picture to fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,12 +45,10 @@ impl Size {
 
 /// A connection to TMDB. Threads can share one, and their requests are spaced out together.
 pub struct Tmdb {
-    agent: ureq::Agent,
+    host: Host,
     key: String,
     api: String,
     pictures: String,
-    /// When the next request may go.
-    next: Mutex<Instant>,
 }
 
 impl Tmdb {
@@ -83,14 +59,8 @@ impl Tmdb {
 
     /// One at other addresses, for a stand-in in tests.
     pub fn at(key: &str, api: &str, pictures: &str) -> Tmdb {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .user_agent(concat!("Veta/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
         let (api, pictures) = (api.to_owned(), pictures.to_owned());
-        Tmdb { agent, key: key.trim().to_owned(), api, pictures, next: Mutex::new(Instant::now()) }
+        Tmdb { host: Host::new("TMDB", PACE), key: key.trim().to_owned(), api, pictures }
     }
 
     /// Whether the key works.
@@ -130,7 +100,7 @@ impl Tmdb {
 
     /// Films or shows to choose from for what a person typed: a title, one with its year, a link
     /// to its page, or its IMDb ID.
-    pub fn find(&self, typed: &str, kind: ItemType) -> Result<Vec<Film>, Trouble> {
+    pub(super) fn find(&self, typed: &str, kind: ItemType) -> Result<Vec<Film>, Trouble> {
         let is_show = kind == ItemType::Show;
         let ids: Vec<u64> = match Typed::read(typed) {
             Typed::Tmdb(id) => vec![id],
@@ -177,19 +147,13 @@ impl Tmdb {
             return Ok(None);
         }
         let url = format!("{}/{}/{name}", self.pictures, size.code());
-        let mut response = self.agent.get(&url).call().map_err(away)?;
-        match response.status().as_u16() {
-            200 => response.body_mut().with_config().limit(LARGEST).read_to_vec().map(Some).map_err(away),
-            404 => Ok(None),
-            status => Err(Trouble::Away(format!("TMDB's pictures answered with an error ({status})."))),
-        }
+        self.host.picture(&url)
     }
 
     /// Asks the API. `None` when there's no such thing.
     pub(super) fn get(&self, path: &str, params: &[(&str, &str)]) -> Result<Option<Json>, Trouble> {
-        for attempt in 1.. {
-            self.wait_for_turn();
-            let mut request = self.agent.get(format!("{}{path}", self.api)).query("language", "en-US");
+        self.host.ask(|agent| {
+            let mut request = agent.get(format!("{}{path}", self.api)).query("language", "en-US");
             for (name, value) in params {
                 request = request.query(*name, *value);
             }
@@ -198,34 +162,8 @@ impl Tmdb {
                 true => request.header("Authorization", format!("Bearer {}", self.key)),
                 false => request.query("api_key", &self.key),
             };
-            let mut response = request.call().map_err(away)?;
-            let status = response.status().as_u16();
-            let wait = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-            let body = response.body_mut().with_config().limit(LARGEST).read_to_string().map_err(away)?;
-            match status {
-                200 => {
-                    let unreadable = |_| Trouble::Away("TMDB's answer couldn't be read.".into());
-                    return serde_json::from_str(&body).map(Some).map_err(unreadable);
-                }
-                401 => return Err(Trouble::Key("TMDB doesn't accept this key.".into())),
-                404 => return Ok(None),
-                429 if attempt < TRIES => std::thread::sleep(Duration::from_secs(wait.unwrap_or(2).clamp(1, 15))),
-                500.. if attempt < TRIES => std::thread::sleep(Duration::from_secs(u64::from(attempt))),
-                429 => return Err(Trouble::Away("TMDB asked for fewer requests. Try again in a while.".into())),
-                _ => return Err(Trouble::Away(format!("TMDB answered with an error ({status})."))),
-            }
-        }
-        unreachable!("every attempt returns or tries again")
-    }
-
-    /// Holds the thread until its request can go, a little after the one before.
-    fn wait_for_turn(&self) {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let turn = (*next).max(now);
-        *next = turn + PACE;
-        drop(next);
-        std::thread::sleep(turn - now);
+            request.call()
+        })
     }
 }
 
@@ -274,17 +212,6 @@ impl Typed {
         }
         Typed::Title(typed.to_owned(), None)
     }
-}
-
-/// The kind of failure, never the address: the key can be in it.
-fn away(e: ureq::Error) -> Trouble {
-    Trouble::Away(match e {
-        ureq::Error::Timeout(_) => "TMDB took too long to answer.".into(),
-        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
-            "TMDB can't be reached. Is this computer online?".into()
-        }
-        _ => "The connection to TMDB failed.".into(),
-    })
 }
 
 /// When it was first shown anywhere. TMDB's own date is often when it came out in cinemas, a year
@@ -367,7 +294,9 @@ pub(super) fn details(json: &Json) -> Option<(Film, Vec<String>)> {
     }
     let found = Film {
         id: json["id"].as_u64()?,
-        is_show: false,
+        work: Work::Film,
+        page: None,
+        volumes: None,
         original_title: either("original_title", "original_name").unwrap_or_else(|| title.clone()),
         released: first_shown(json),
         minutes: json["runtime"].as_u64().filter(|m| *m > 0).and_then(|m| m.try_into().ok()),

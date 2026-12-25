@@ -1,10 +1,10 @@
-//! Matching movies with films on TMDB: the offer to do it, choosing between films, the page of
-//! ones to check, and its settings.
+//! Matching movies and shows with TMDB and comics with MangaUpdates: the offers to do it, choosing
+//! between several, the page of ones to check, and the settings.
 
 use std::sync::Arc;
 
 use rune::ScrollSpec;
-use veta_core::online::{self, Film, Match, Role, Size, Titles};
+use veta_core::online::{self, Film, Match, Role, Size, Titles, Work};
 
 use super::*;
 use crate::app::films::{KEY_PAGE, has_built_in_key};
@@ -14,23 +14,39 @@ const POSTER_W: f32 = 104.0;
 
 /// The offer, above what a view lists, until someone takes it or not.
 pub fn offer(s: &App, p: &Palette) -> Option<El> {
-    if !s.offers_films() {
-        return None;
-    }
+    let work = s.offered_online()?;
+    let is_comic = work == Work::Comic;
+    let (glyph, title, about) = match is_comic {
+        true => (
+            &icons::COMIC,
+            "Get authors, descriptions and more for your comics?",
+            "Veta can look manga up on MangaUpdates, a free manga database. That sends MangaUpdates their titles.",
+        ),
+        false => (
+            &icons::MOVIE,
+            "Get posters, casts and more for your films and shows?",
+            "Veta can look them up on TMDB, a free film and TV database. That sends TMDB their titles, directors and years.",
+        ),
+    };
+    let key = |what: &str| format!("{}-{what}", if is_comic { "comics" } else { "films" });
     let words = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(text("Get posters, casts and more for your films and shows?").font(TITLE).color(p.tx))
-        .child(
-            text("Veta can look them up on TMDB, a free film and TV database. That sends TMDB their titles, directors and years.")
-                .font(SMALL)
-                .color(p.tx2)
-                .wrap(),
-        );
+        .child(text(title).font(TITLE).color(p.tx))
+        .child(text(about).font(SMALL).color(p.tx2).wrap());
+    let later = quiet(key("later"), "No thanks", p).on_press(move |s: &mut App| match is_comic {
+        true => s.turn_comics(false),
+        false => s.turn_films(false),
+    });
+    let accept = button(key("accept"), &icons::SEARCH, "Look them up", true, p);
+    let accept = accept.on_press(move |s: &mut App, tx: &mut Tx| match is_comic {
+        true => s.turn_comics(true),
+        false => s.accept_films(tx),
+    });
     let bar = row()
-        .key("films-offer")
+        .key(key("offer"))
         .w_full()
         .px(14.0)
         .py(10.0)
@@ -38,14 +54,11 @@ pub fn offer(s: &App, p: &Palette) -> Option<El> {
         .radius(6.0)
         .center_y()
         .fill(p.ui.alpha(0.28))
-        .child(icon(&icons::MOVIE, 18.0).color(p.accent))
+        .child(icon(glyph, 18.0).color(p.accent))
         .child(el().w(2.0))
         .child(words)
-        .child(quiet("films-later", "No thanks", p).on_press(|s: &mut App| s.turn_films(false)))
-        .child(
-            button("films-accept", &icons::SEARCH, "Look them up", true, p)
-                .on_press(|s: &mut App, tx: &mut Tx| s.accept_films(tx)),
-        );
+        .child(later)
+        .child(accept);
     Some(el().w_full().px(20.0).pb(12.0).child(bar))
 }
 
@@ -66,32 +79,29 @@ fn quiet(key: impl Into<String>, label: &str, p: &Palette) -> El {
 
 /// What an item's page offers for its film, beside Watch and Show in folder.
 pub fn actions(s: &App, item: &Item, p: &Palette) -> Vec<El> {
-    if !item.item_type.is_on_tmdb() {
-        return Vec::new();
-    }
-    let is_show = item.item_type == ItemType::Show;
+    let Some(work) = Work::of(item.item_type) else { return Vec::new() };
+    let source = work.source();
     let id = item.id;
     let mut out = Vec::new();
     if let Some(film) = item.film() {
         let url = film.url();
-        out.push(button("film-page", &icons::LINK, "TMDB", false, p).help("Its page on TMDB").on_press(
-            move |s: &mut App, tx: &mut Tx| {
-                if let Err(e) = tx.open_url(&url) {
-                    s.say(format!("Couldn't open TMDB: {e:?}"));
-                }
-            },
-        ));
+        let page = button("film-page", &icons::LINK, source, false, p).help(format!("Its page on {source}"));
+        out.push(page.on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Err(e) = tx.open_url(&url) {
+                s.say(format!("Couldn't open {source}: {e:?}"));
+            }
+        }));
     }
     let is_open = s.films.finder.as_ref().is_some_and(|f| f.item == id);
-    if s.can_look_up() && !is_open && !matches!(item.matched, Match::Unsure(_)) {
-        let label = match (item.film().is_some(), is_show) {
-            (true, false) => "Wrong film?",
-            (true, true) => "Wrong show?",
-            (false, false) => "Find film…",
-            (false, true) => "Find show…",
+    if s.can_look_up(item.item_type) && !is_open && !matches!(item.matched, Match::Unsure(_)) {
+        let word = match work {
+            Work::Film => "film",
+            Work::Show => "show",
+            Work::Comic => "manga",
         };
+        let label = if item.film().is_some() { format!("Wrong {word}?") } else { format!("Find {word}…") };
         out.push(
-            button("film-find", &icons::SEARCH, label, false, p)
+            button("film-find", &icons::SEARCH, &label, false, p)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.start_finding(id, tx)),
         );
     }
@@ -111,7 +121,10 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
         Some(f) if f.is_searching() => Some("Searching…".to_owned()),
         Some(f) if f.error.is_some() => f.error.clone(),
         Some(f) if f.films.as_ref().is_some_and(Vec::is_empty) => {
-            Some("TMDB has nothing by that name. Try its original title, or paste a link to its TMDB page.".to_owned())
+            let source = Work::of(item.item_type).map_or("", Work::source);
+            Some(format!(
+                "{source} has nothing by that name. Try its original title, or paste a link to its page there."
+            ))
         }
         _ => None,
     };
@@ -119,7 +132,10 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
         Some(f) => {
             let field = TextInput::new(&f.input)
                 .label("Film")
-                .placeholder("Title, title and year, or a TMDB or IMDb link")
+                .placeholder(match item.item_type {
+                    ItemType::Comic => "Title, or a link to its page on MangaUpdates",
+                    _ => "Title, title and year, or a TMDB or IMDb link",
+                })
                 .leading_icon(&rune_kit::glyphs::SEARCH)
                 .width(None)
                 .on_edit(|s: &mut App| s.finder_input())
@@ -148,13 +164,14 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
             let asked = match (films.len(), item.item_type) {
                 (1, _) => "Is it this one?",
                 (_, ItemType::Show) => "Which show is this?",
+                (_, ItemType::Comic) => "Which one is this?",
                 _ => "Which film is this?",
             };
             row().w_full().child(text(asked).font(GROUP).color(p.tx))
         }
     };
     let mut bottom = row().gap(4.0).flex_wrap();
-    if finder.is_none() && s.can_look_up() {
+    if finder.is_none() && s.can_look_up(item.item_type) {
         bottom = bottom.child(
             quiet(format!("film-search-{id}"), "Search…", p)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.start_finding(id, tx)),
@@ -162,7 +179,7 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
     }
     if item.matched != Match::Refused {
         let label = match films.len() {
-            _ if item.film().is_some() => "Not on TMDB",
+            _ if item.film().is_some() => "None of them",
             1 => "No",
             _ => "None of these",
         };
@@ -173,7 +190,7 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
         );
     }
     let is_decided = matches!(item.matched, Match::Refused | Match::Film { chosen: true, .. });
-    if finder.is_some() && s.can_look_up() && is_decided {
+    if finder.is_some() && s.can_look_up(item.item_type) && is_decided {
         bottom = bottom.child(
             quiet(format!("film-again-{id}"), "Let Veta choose", p).on_press(move |s: &mut App| s.look_up_again(id)),
         );
@@ -195,9 +212,11 @@ pub fn chooser(s: &App, item: &Item, p: &Palette, kit: &Kit) -> Option<El> {
 
 /// What tells films apart: "1985 · Edward Yang · 1:59:00".
 fn told_apart(film: &Film) -> Vec<String> {
-    let director = film.people(Role::Director).collect::<Vec<_>>().join(", ");
+    let maker = if film.work == Work::Comic { Role::Author } else { Role::Director };
+    let director = film.people(maker).take(3).collect::<Vec<_>>().join(", ");
     let year = film.year().map(|y| y.to_string()).unwrap_or_default();
-    let length = film.minutes.map(minutes).unwrap_or_default();
+    let word = if film.work == Work::Comic { "volumes" } else { "episodes" };
+    let length = film.minutes.map(minutes).or_else(|| Some(format!("{} {word}", film.total()?))).unwrap_or_default();
     let when = [year, length].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
     [director, when].into_iter().filter(|s| !s.is_empty()).collect()
 }
@@ -247,7 +266,7 @@ pub fn matches_page(s: &App, p: &Palette, kit: &Kit) -> El {
         let id = item.id;
         let file = item.main_file().and_then(|f| f.path.file_name()).map(|n| n.to_string_lossy().into_owned());
         let length = shown(Kind::Duration, item.value(id::DURATION));
-        let known = [Some(byline(item)).filter(|b| !b.is_empty()), length].into_iter().flatten();
+        let known = [Some(byline(s, item)).filter(|b| !b.is_empty()), length].into_iter().flatten();
         let title = row()
             .gap(10.0)
             .items_baseline()
@@ -303,7 +322,7 @@ pub fn status(s: &App, p: &Palette) -> Option<El> {
     if let Some(trouble) = &s.films.trouble {
         let said = match trouble {
             online::Trouble::Key(_) => "TMDB needs a key",
-            online::Trouble::Away(_) => "Couldn't reach TMDB",
+            online::Trouble::Away(_) => "Couldn't look things up",
         };
         return Some(
             menu_row("films-trouble", &icons::ALERT, said, p)
@@ -364,24 +383,6 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
             "This build has no key, so it needs yours. They're free: make a TMDB account, ask for a key there, and paste it here."
         }
     };
-    let [matched, to_check, missing] = s.film_counts();
-    let mut state = row().w_full().gap(8.0).center_y().min_h(30.0);
-    if let Some(trouble) = &s.films.trouble {
-        state = state
-            .child(text(trouble.to_string()).key("films-error").role("alert").font(BODY).color(p.red).wrap().shrink())
-            .child(button("films-retry", &icons::RESCAN, "Try again", false, p).on_press(|s: &mut App| s.look_up()));
-    } else if let Some(run) = &s.films.run {
-        state = state.child(text(format!("Looking up {} of {}…", run.done, run.total)).font(BODY).color(p.tx2));
-    } else if matched + to_check + missing > 0 {
-        let said = format!("{matched} matched  ·  {to_check} to check  ·  {missing} not found");
-        state = state.child(text(said).font(BODY).color(p.tx2));
-        if to_check > 0 {
-            state = state.child(
-                button("films-to-check", &icons::MOVIE, "Check them", false, p)
-                    .on_press(|s: &mut App| s.show_matches()),
-            );
-        }
-    }
     let credit = row()
         .gap(12.0)
         .center_y()
@@ -417,6 +418,58 @@ pub fn settings(s: &App, p: &Palette, kit: &Kit) -> El {
         .child(hint(&about_titles, p))
         .child(row_of("Key").child(field).child(get))
         .child(hint(about_key, p))
-        .child(state)
+        .child(state(s, Work::Film, p))
         .child(credit)
+}
+
+/// The same for comics, which need no key.
+pub fn comic_settings(s: &App, p: &Palette) -> El {
+    let current = if s.prefs.comics == Some(true) { "on" } else { "off" };
+    let switch = segments("comics", &[("on", "On", None), ("off", "Off", None)], current, p, |s: &mut App, v| {
+        s.turn_comics(v == "on")
+    });
+    let site = text("mangaupdates.com")
+        .key("comics-credit")
+        .font(SMALL)
+        .color(p.accent)
+        .cursor(Cursor::Pointer)
+        .role("link")
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            if let Err(e) = tx.open_url("https://www.mangaupdates.com") {
+                s.say(format!("Couldn't open MangaUpdates: {e:?}"));
+            }
+        });
+    let credit = row()
+        .gap(4.0)
+        .center_y()
+        .child(text("Details of manga, manhwa and manhua come from MangaUpdates:").font(SMALL).color(p.tx3))
+        .child(site);
+    let about = "Veta can look manga up on MangaUpdates for authors, genres, descriptions and how many volumes there are. That sends MangaUpdates their titles, and nothing else. It asks for one a second at most, so a large collection takes a while the first time.";
+    super::settings::section("settings-comics", "Comic details", about, p)
+        .child(row().w_full().gap(12.0).center_y().child(text("Look up").font(BODY).color(p.tx2).w(70.0)).child(switch))
+        .child(state(s, Work::Comic, p))
+        .child(credit)
+}
+
+/// How looking things up is going, or went.
+fn state(s: &App, work: Work, p: &Palette) -> El {
+    let is_comic = work == Work::Comic;
+    let key = |what: &str| format!("{}-{what}", if is_comic { "comics" } else { "films" });
+    let [matched, to_check, missing] = s.match_counts(is_comic);
+    let state = row().w_full().gap(8.0).center_y().min_h(30.0);
+    // It says whose it is.
+    let trouble = s.films.trouble.as_ref().map(ToString::to_string).filter(|t| t.contains(work.source()));
+    if let Some(trouble) = trouble {
+        return state
+            .child(text(trouble).key(key("error")).role("alert").font(BODY).color(p.red).wrap().shrink())
+            .child(button(key("retry"), &icons::RESCAN, "Try again", false, p).on_press(|s: &mut App| s.look_up()));
+    }
+    if matched + to_check + missing == 0 {
+        return state.min_h(0.0);
+    }
+    let said = format!("{matched} matched  ·  {to_check} to check  ·  {missing} not found");
+    let check = (to_check > 0).then(|| {
+        button(key("to-check"), &icons::SEARCH, "Check them", false, p).on_press(|s: &mut App| s.show_matches())
+    });
+    state.child(text(said).font(BODY).color(p.tx2)).children(check)
 }

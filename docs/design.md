@@ -77,9 +77,10 @@ Veta's own properties are in the code and people's are rows, but both are found 
 alike. Renaming a value also rewrites the views that name it, in the same transaction, which is why
 views are in the database and values need no ids of their own.
 
-## Matching films
+## Matching
 
-`online` looks movies up on TMDB. Which film an item is goes in `library.db`, since a person may
+`online` looks movies and shows up on TMDB, and manga on MangaUpdates. Which one an item is goes in
+`library.db`, since a person may
 have chosen it. What TMDB says about the film goes in the cache with the date, is fetched again
 after five months, and is thrown away after six, which is as long as TMDB's terms let it be kept.
 
@@ -102,6 +103,12 @@ never changed, unless TMDB drops the film.
 has must exist in the show, and be about as long. Only the seasons someone has are fetched. Anime is
 often numbered through all its seasons, and `Film::episode` finds the 27th either way TMDB may have it.
 
+**Manga** is known by many names, and MangaUpdates' search says which one it found. The highest volume
+someone has can't be more than there are, a year in a file's name can be later than the series' but
+not earlier, and authors have to agree when the files name them. A comic keeps the title its files
+give it, since which of MangaUpdates' names is English isn't said. Western comics are mostly not
+there, and stay as they are.
+
 It searches in widening steps, stopping once it's sure: by title and year, by title alone, by the
 title without its first or last words, and through everything the director made.
 
@@ -117,14 +124,19 @@ as the app is set. Both are properties too, whichever is the title, so filters o
 with the setting.
 
 **Privacy.** Nothing goes online until someone says so, in the offer above their films or in
-settings. TMDB is sent titles, directors, years and IMDb IDs. Folder names are used to compare, and
-never sent.
+settings. TMDB is sent titles, directors, years and IMDb IDs, and MangaUpdates titles. Each is asked
+about on its own. Folder names are used to compare, and never sent.
 
 **The key.** TMDB wants one with every request. Official builds are made with Veta's, from
 `VETA_TMDB_KEY` when it's compiled, so it isn't in the source. It can still be dug out of the app,
 as with any app that has one, and TMDB may shut a key that's abused. So anyone can use their own
 instead, and builds without a key ask for one. If ours is ever shut, people with their own don't
 notice, and a new release has a new one.
+
+**MangaUpdates** needs no key. It asks to be credited, which settings and each comic's page do, for
+reasonable spacing, which is one request a second here, and for answers to be kept. MyAnimeList was
+left out: each person would need their own client ID, and it wants to review apps. AniList rules out
+apps that track what someone has read.
 
 TMDB's terms also want its logo and notice in the app, no fee for the app, and nothing it says given
 to an AI.
@@ -155,14 +167,11 @@ In the order planned:
 
 1. Editing several items at once, renaming a value everywhere (the core does it already), changing
    a property's kind, and merging two items by hand.
-2. Details for manga: MangaUpdates and MangaDex need no key and allow this with credit. MyAnimeList
-   gives each person a client ID they may not share, and wants to review apps, so only as an extra
-   for people who bring their own. AniList rules out apps that track what someone has read.
-3. PDFs, audiobooks, albums (opened in Peri) and games.
-4. Calibre import. Matching books with Open Library (3 requests a second when the app says who it is).
-5. The Graph tab, and people as records, so one person can be an author, a director and a composer.
+2. PDFs, audiobooks, albums (opened in Peri) and games.
+3. Calibre import. Matching books with Open Library (3 requests a second when the app says who it is).
+4. The Graph tab, and people as records, so one person can be an author, a director and a composer.
    Films' credits are kept with TMDB's number for each person, which tells namesakes apart.
-6. The EPUB reader, below. Then comics, PDF and video.
+5. The EPUB reader, below. Then comics, PDF and video.
 
 Status and progress are properties already, set by hand until a reader fills them in. Reading
 positions will belong to the file, since copies differ, and be stored with the text around them so
